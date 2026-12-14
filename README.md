@@ -25,6 +25,20 @@ By combining international schematic drafting standards (**IEC 61082 / IEEE 315 
 
 ---
 
+## 📸 Showcase / 实测作品展示（UVLED Driver 4-Sheet Reference Design）
+
+All 4 sheets below were generated, routed, audited, and exported end-to-end in **EasyEDA Pro V4.x** using `jlceda-pro-schematic` (**167 official LCSC SMT in-stock instances · 67 unique LCSC part numbers · 98.5% 0402 passives · 15 grid-aligned module boxes · `0 Error / 0 Warning` DRC · `0` single-pin nets · `0` body crossings · `0` box overlaps**):
+
+| Page 1/4 — `00_Index_BlockDiagram` (Non-Electrical Overview) | Page 2/4 — `01_Power_CC_CV` (Boost · Pass FET · CC/CV Loop) |
+| :---: | :---: |
+| [![00_Index_BlockDiagram](./assets/examples/uvled-driver/00_Index_BlockDiagram.png)](./assets/examples/uvled-driver/00_Index_BlockDiagram.png) | [![01_Power_CC_CV](./assets/examples/uvled-driver/01_Power_CC_CV.png)](./assets/examples/uvled-driver/01_Power_CC_CV.png) |
+| **Page 3/4 — `02_Ref_DAC_ADC` (Dual Ref · Dual 16-bit DAC · 24-bit ADC)** | **Page 4/4 — `03_MCU_USB_RS485` (ESP32-S3 · USB-C · RS485)** |
+| [![02_Ref_DAC_ADC](./assets/examples/uvled-driver/02_Ref_DAC_ADC.png)](./assets/examples/uvled-driver/02_Ref_DAC_ADC.png) | [![03_MCU_USB_RS485](./assets/examples/uvled-driver/03_MCU_USB_RS485.png)](./assets/examples/uvled-driver/03_MCU_USB_RS485.png) |
+
+> Click any schematic preview above to view the full-resolution official vector PNG export (`1676 × 1191`).
+
+---
+
 ## 📦 Skills & Roadmap / 技能清单与路线图
 
 | Skill | Status | Highlights / 核心能力 |
@@ -43,6 +57,13 @@ easyeda-pro-skills/
 ├── LICENSE
 ├── .gitignore
 ├── install.sh                                   # One-click global installer for Antigravity / Codex / Claude Code / .agents
+├── assets/
+│   └── examples/
+│       └── uvled-driver/                        # 4-sheet UVLED Driver official vector PNG showcase
+│           ├── 00_Index_BlockDiagram.png
+│           ├── 01_Power_CC_CV.png
+│           ├── 02_Ref_DAC_ADC.png
+│           └── 03_MCU_USB_RS485.png
 └── skills/
     └── jlceda-pro-schematic/
         ├── SKILL.md                             # Main skill specification & 6-stage closed-loop SOP
