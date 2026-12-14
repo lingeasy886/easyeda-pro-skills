@@ -796,46 +796,64 @@ async function replaceTitleBlockLogo(dataUri, opts = {}) {
         otherProperty: {
           Company: opts.company || '',
           'Page Size': pageSize,
-          Version: 'V1.0',
-          Drawed: '',
-          Reviewed: '',
-          'Part Number': '',
-          Description: '',
+          Version: (opts.extraOtherProperty && opts.extraOtherProperty.Version) || 'V1.0',
+          Drawed: (opts.extraOtherProperty && opts.extraOtherProperty.Drawed) || '',
+          Reviewed: (opts.extraOtherProperty && opts.extraOtherProperty.Reviewed) || '',
+          'Part Number': (opts.extraOtherProperty && opts.extraOtherProperty['Part Number']) || '',
+          Description: (opts.extraOtherProperty && opts.extraOtherProperty.Description) || '',
         },
       }
     );
     await sleep(800);
   }
 
-  // 3. Re-activate target schematic page, replace old sheet component, preserve metadata, save & reopen to flush BLOB
+  // 3. Re-activate target schematic page, replace old sheet component, preserve non-@ metadata, save & reopen to flush BLOB
   await eda.dmt_EditorControl.openDocument(pageUuid);
-  await sleep(1200);
+  await sleep(1000);
   const comps = (await eda.sch_PrimitiveComponent.getAll()) || [];
   const oldSheet = comps.find((c) => c.getState_ComponentType && c.getState_ComponentType() === 'sheet');
   const prevOther = oldSheet ? (oldSheet.getState_OtherProperty() || {}) : {};
   if (oldSheet) {
     await eda.sch_PrimitiveComponent.delete(oldSheet.getState_PrimitiveId());
-    await sleep(400);
+    await sleep(300);
   }
-  const newSheet = await eda.sch_PrimitiveComponent.create(
-    { libraryUuid: personalLib, uuid: devUuid },
-    0, 0, undefined, 0, false, false, false
-  );
-  if (newSheet) {
-    const mergedOther = { ...prevOther, ...(opts.extraOtherProperty || {}) };
-    if (opts.company) mergedOther.Company = opts.company;
-    await eda.sch_PrimitiveComponent.modify(newSheet.getState_PrimitiveId(), { otherProperty: mergedOther });
+  // CRITICAL: In JLCEDA Pro V4.x, sch_PrimitiveComponent.create() on a Sheet device places the sheet
+  // within ~1s but its Promise hangs forever waiting for a "part" callback -> race with 2.2s timeout!
+  await Promise.race([
+    eda.sch_PrimitiveComponent.create({ libraryUuid: personalLib, uuid: devUuid }, 0, 0, undefined, 0, false, false, false),
+    sleep(2200),
+  ]);
+  // Only pass user-editable non-@ keys to modify (passing @Page Name / @Create Date can stall)
+  const compsNow = (await eda.sch_PrimitiveComponent.getAll()) || [];
+  const newSheet = compsNow.find((c) => c.getState_ComponentType && c.getState_ComponentType() === 'sheet');
+  if (newSheet && (opts.company || opts.extraOtherProperty)) {
+    const safePatch = {};
+    for (const k of ['Company', 'Drawed', 'Reviewed', 'Version', 'Part Number', 'Description']) {
+      if (prevOther[k]) safePatch[k] = prevOther[k];
+    }
+    if (opts.extraOtherProperty) {
+      for (const [k, v] of Object.entries(opts.extraOtherProperty)) {
+        if (!k.startsWith('@')) safePatch[k] = v;
+      }
+    }
+    if (opts.company) safePatch.Company = opts.company;
+    if (Object.keys(safePatch).length > 0) {
+      await Promise.race([
+        eda.sch_PrimitiveComponent.modify(newSheet.getState_PrimitiveId(), { otherProperty: safePatch }),
+        sleep(2000),
+      ]);
+    }
   }
   await eda.sch_Document.save();
-  await sleep(1000);
+  await sleep(800);
 
   // Critical: close & reopen the schematic tab so the newly embedded symbol BLOB flushes into renderer & getPngFile()
   const reopenedDoc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
   if (reopenedDoc && reopenedDoc.tabId) {
     await eda.dmt_EditorControl.closeDocument(reopenedDoc.tabId);
-    await sleep(600);
+    await sleep(400);
     await eda.dmt_EditorControl.openDocument(pageUuid);
-    await sleep(1500);
+    await sleep(1000);
   }
   return { symUuid, devUuid, personalLib, customName };
 }
