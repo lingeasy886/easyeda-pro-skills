@@ -1,0 +1,124 @@
+---
+name: jlceda-pro-schematic
+description: >-
+  End-to-end schematic design, LCSC/JLCPCB official SMT part sourcing, programmatic
+  layout & routing, DRC/netlist/geometry auditing, and visual quality polishing in
+  JLCEDA Pro (嘉立创 EDA 专业版). Use this skill whenever the user asks to create,
+  edit, optimize, refactor, audit, verify, or export schematics in JLCEDA Pro /
+  LCEDA-Pro, or to check LCSC SMT stock and produce zero-error / zero-warning
+  schematics with engineering-grade visual layout.
+---
+
+# JLCEDA Pro Schematic Engineering & Polishing Skill
+
+Follow this 6-stage closed-loop SOP to build or polish schematics in **JLCEDA Pro (嘉立创 EDA 专业版)** to engineering-grade electrical and visual standards (**0 Error / 0 Warning DRC**, **0 single-pin nets**, **0 body crossings**, **0 box overlaps**, **100% official LCSC SMT in-stock parts**).
+
+## Hard Non-Negotiable Principles
+
+1. **Protect the user's live window**: Always invoke against the user's open JLCEDA Pro session (`origin: "user"`), save incrementally, and **never close the user's window**.
+2. **100% Official LCSC SMT In-Stock Parts**: Every component must come from the JLCEDA system library (`libraryType: '3'`) with verified real LCSC `C` code and `stockNumber > 0`. Prioritize **Basic Parts** and **0402** passives where voltage/power ratings permit. Never fabricate placeholder parts or custom symbols without footprints.
+3. **True 0 Error + 0 Warning DRC**: Every unused NC / spare GPIO pin must be marked with the official No-Connect flag (`×`) via `eda.sch_PrimitivePin.modify(pinId, { x: pin.x, y: pin.y, noConnected: true })` (always pass explicit `x, y` to avoid JLCEDA Pro's Y-sign flip bug!).
+4. **Never claim a visual fix worked without inspecting the official exported PNGs**: Always export via `eda.sch_ManufactureData.getPngFile()` (never trust cached viewport screenshots) and visually inspect both full pages and zoomed crops of modified regions.
+5. **Default Theme-Adaptive Colors**: Always pass `color = null` / `textColor = null` (`fillStyle = 'None'`) for module boxes, titles, and routine PCB notes so JLCEDA Pro auto-adapts cleanly across dark editor mode and white print mode. Reserve custom highlight colors (amber/red) strictly for explicit Warning/Caution callouts.
+6. **Language Matching for Directories, Diagrams, Titles & Remarks**: Unless the user explicitly mandates a specific language, query `await eda.sys_I18n.getCurrentLanguage()` (fallback: host OS locale) and write all **Sheet Directory tables, System Block Diagrams, Power Trees, module box titles, revision logs, and PCB/engineering remarks** in that language (e.g., Simplified Chinese for `zh-Hans`; English for `en`). Keep electrical net names (`SPI_MOSI`, `+3.3V_A`), designators (`U1`, `R1`), and SI units (`10kΩ`, `100nF`) in universal ASCII engineering notation.
+7. **Drawer / Author Name in Title Blocks & Revision Tables**: Never hardcode an AI assistant name (e.g., `"Antigravity"`) in the title block `Drawed` field or revision table author column. Always resolve the author via `eda.sys_Environment.getUserInfo()` (`nickname || username`), and if unavailable (e.g., offline / not logged in), fall back to the **current computer name** (`scutil --get ComputerName` on macOS, `%COMPUTERNAME%` on Windows, `hostname` on Linux) — or use the helper `getDrawerName(HOST_COMPUTER_NAME)` in `scripts/jlceda_common_helpers.js`.
+8. **Company / Team LOGO (True Native Title-Block Replacement, Zero Overlay, Zero Stretching, Preserve Transparency)**: Keep JLCEDA Pro's default branding unless the user provides or specifies a custom company/team LOGO. When specified:
+   - Persist the original file inside the project at `eda/assets/logo.<ext>` (prefer transparent RGBA PNG).
+   - **Strictly preserve PNG alpha transparency**: NEVER composite/flatten a transparent PNG onto a solid white (`#FFFFFF`) or opaque canvas unless the user explicitly asks for an opaque badge (if the PNG has excessive empty transparent margins, tightly crop only empty `alpha == 0` edges while keeping the background 100% transparent).
+   - **True native title-block replacement (NEVER overlay on top of `"嘉立创EDA"`!)**: To place a custom LOGO in the title block's bottom-left logo cell, use `replaceTitleBlockLogo(...)` in `scripts/jlceda_common_helpers.js`: clone the official `Sheet-Symbol_<A4|A3>` into the personal library (`lib_Symbol.copy`), open it in Symbol Editor (`lib_Symbol.openInEditor`), **delete the built-in `"嘉立创EDA"` `OBJ`**, embed the user's transparent PNG centered with exact natural aspect ratio inside the `220×40` cell (`padding = 4u`), save, create a matching `symbolType: 20` Sheet Device (`lib_Device.create`), replace the schematic page's `sheet` component (preserving all title-block metadata), save, and **close + reopen the schematic tab** so the new BLOB renders cleanly (`0` floating overlay objects, `0` DRC warnings, dragging cannot reveal `"嘉立创EDA"`).
+   - **Standalone / cover-sheet LOGO**: When placing a LOGO outside the title block (e.g., on `00_Index_BlockDiagram` header), use `placeLogo(...)` (auto-parses natural PNG/JPEG/SVG `(w, h)`, scales uniformly with inner padding, and centers — never stretches to `maxW × maxH`).
+   - **Dark-mode contrast check**: If a transparent PNG uses dark ink (e.g., black/dark-navy text), do NOT silently add a white backing box — keep it transparent (which prints sharply on white PDF/PNG export) and ask if the user has a light-ink/white-text transparent LOGO variant for dark-mode canvas viewing.
+
+---
+
+## 6-Stage Closed-Loop Workflow
+
+### Stage 0 — Connect to Live JLCEDA Pro CLI
+Always unset `ELECTRON_RUN_AS_NODE` on macOS (otherwise `LCEDA-Pro` drops into plain Node.js help):
+
+```bash
+env -u ELECTRON_RUN_AS_NODE "/Applications/嘉立创EDA(专业版).app/Contents/MacOS/LCEDA-Pro" invoke \
+  --session <SESSION_ID> \
+  --code-file /abs/path/to/script.js
+```
+
+- Use `--code-file` (not `--file`).
+- Keep each `invoke` under ~45s (60s timeout): run **one schematic page per script** (`build_s1.js`, `build_s2.js`, ...), followed by `verify_and_export.js`.
+
+### Stage 1 — Official Part Selection & Real-Time LCSC SMT Stock Lock
+1. Search official devices in JLCEDA Pro library (`libraryType: '3'`), record real `{ uuid, libraryUuid, lcsc }` in `eda/catalog.json`.
+2. Audit live stock, Basic/Extended tier, and pricing via LCSC public detail API (no WAF):
+   ```text
+   https://wmsc.lcsc.com/ftps/wm/product/detail?productCode=<C_CODE>
+   ```
+3. Replace any `stockNumber == 0` part immediately, and **re-verify pin numbering & coordinates** on the replacement symbol.
+
+### Stage 2 — Macro Sheet, Multi-Page Front Matter & Grid-Aligned Module Boxes
+1. Use A3 (`1655 × 1170`) for multi-block sheets; reserve bottom-right title block (`x > 960, y < 230`).
+2. **Mandatory Front Pages for Multi-Sheet Projects (`≥ 2` circuit sheets)**:
+   - **2–3 circuit sheets**: Add **1 combined front sheet** (`00_Index_BlockDiagram`) as Page 1 containing:
+     - **Sheet Directory & Revision History Table** (Page #, Sheet Name, Modules, Key ICs, Revision Log);
+     - **System Architecture Block Diagram** (functional blocks, L→R signal/bus flow arrows, control/feedback loops);
+     - **Power Tree & Ground Domain Partition** (input → regulators → rails with voltage/current & `PGND/AGND/DGND` star-ground note).
+   - **≥ 4 circuit sheets**: Split into **2 dedicated front sheets**:
+     - **Page 1 (`00_Index`)**: Sheet Directory Table, Revision History, Key Electrical Specs, Naming/Grounding Conventions & PCB DFX Summary;
+     - **Page 2 (`01_System_Block_Diagram`)**: Full-sheet System Architecture Block Diagram, Power Tree & Cross-Sheet Bus Map.
+   - **Non-Electrical Primitives Only (0 DRC / 0 BOM Pollution)**: Draw index tables and block diagrams strictly with graphic primitives (`drawTable`, `drawBlockNode`, `drawFlowArrow` in `jlceda_common_helpers.js`, backed by `sch_PrimitiveRectangle` / `sch_PrimitivePolygon` / `sch_PrimitiveText` with default `null` colors) — **never** use `sch_PrimitiveWire`, electrical pins, or `NetLabel` on cover/diagram pages.
+   - **Language Consistency**: Match the JLCEDA Pro UI language or current OS system locale for all directory tables, block diagrams, power trees, titles, and remarks, unless the user explicitly specifies another language.
+3. Group circuits on every functional sheet into clear blocks wrapped by **grid-aligned rectangles**:
+   - Unified outer silhouette across pages (e.g., `x: 20..1620`, `yTop: 1110`);
+   - Same-row boxes share exact `yTop` and `yBot`; same-column boxes share exact `x1` and `x2`; uniform gutters (`20u`);
+   - Pass `fixedBox` into `endBlock(...)` to assert zero content overflow, and use default colors (`color = null`, `fillStyle = 'None'`, `textColor = null`).
+
+### Stage 3 — Component Placement, Pin Measurement & Polarity Verification
+- Reuse the battle-tested helpers in [scripts/jlceda_common_helpers.js](./scripts/jlceda_common_helpers.js).
+- Align origins & flags to `snap5` (eliminates half-grid steps while keeping `NETOBJECTONGRID = 0`).
+- **Never guess pin coordinates**: immediately call `eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(id)` after placing each part, and wire from measured pins.
+- **Always normalize polarized/directional parts** (diodes, TVS, MOSFETs, electrolytic caps, headers) with `orientPin(desig, pinA, pinB, mode)` right after placement.
+
+### Stage 4 — Engineering Routing & Visual Polishing
+Apply the full rulebook in [references/rules_and_aesthetics.md](./references/rules_and_aesthetics.md). Key daily rules:
+- **Shortest paths & zero avoidable steps**: align two connected components on one straight line (compensate symbol pin offsets like `-5u`), compress long middle wires between series passives, keep peripheral pull-ups tight.
+- **No 4-way crosses (`+`)**: split every 4-way node into two clean 3-way T-junctions offset by `≥15u`.
+- **Zero wire crossing component bodies** & **≥2-grid (`≥20u`) spacing** between parallel bus wires.
+- **Zero-wire bypass caps**: mate `Power` and `Ground` flags directly onto standalone bypass cap pins; align multi-cap groups by rendered graphic silhouette.
+- **Sideways ground flags (`gndSide`)**: on side/top GND pins, exit horizontally and rotate `Ground`/`AnalogGround` (`rot=270` right `►`, `rot=90` left `◄`) instead of drawing upside-down U arches.
+- **Strict endpoint-anchored NetLabels + column alignment**: anchor every free-endpoint label to the exact free endpoint (`alignMode = 3` left, `9` right; `6` centered only on internal no-endpoint wires), and align all labels/ports in the same IC column to the longest label's X coordinate.
+- **Rotate/mirror 3-pin clamps** (e.g., `BAT54S`) for straight-through vertical/horizontal connections without U-turns.
+- **Mark all unused pins with No-Connect (`×`)** using `{ x: pin.x, y: pin.y, noConnected: true }`.
+- **Add concise PCB DFX notes** (impedance, trace width, Kelvin sense, star ground) in default color (`null`).
+
+### Stage 5 — Automated Verification & Official Export
+Run the project-agnostic exporter and auditor included in this skill:
+
+```bash
+# 1. Run DRC + netlist + BOM + geometry scan + official PNG ZIP export
+env -u ELECTRON_RUN_AS_NODE "/Applications/嘉立创EDA(专业版).app/Contents/MacOS/LCEDA-Pro" invoke \
+  --session <SESSION_ID> \
+  --code-file <SKILL_DIR>/scripts/verify_and_export.js > /tmp/jlceda_verify.json
+
+# 2. Unpack official PNGs + netlist and enforce all Quality Gates
+python3 <SKILL_DIR>/scripts/audit_schematic.py /tmp/jlceda_verify.json --out-dir ./eda/exports
+```
+
+The auditor fails immediately if **any** of the following is non-zero:
+- `DRC errors or warnings > 0`
+- `Single-pin nets > 0`
+- `Module box overlaps > 0`
+- `Orthogonal wires crossing component bodies > 0`
+- `Tight parallel wires (spacing <= 5u, overlap >= 25u) > 0`
+
+### Stage 6 — Visual Inspection & Iterative Polish
+1. Open every freshly unpacked full-res PNG in `eda/exports/` and inspect dense blocks with zoomed crops.
+2. Check for silkscreen collisions, misaligned labels, stray stubs, or box crowding.
+3. Fix only affected sheet(s), re-run Stage 5, re-inspect, delete temporary JSONs, focus Sheet 1 (`zoomToAllPrimitives()`), and `save()`.
+
+---
+
+## Reference Documentation & Helpers
+
+- **Full 15 Engineering Rules + 8 Aesthetics Rules + 14-Item Quality Gate**: [references/rules_and_aesthetics.md](./references/rules_and_aesthetics.md)
+- **JLCEDA Pro API Pitfalls, Verified Enums & Wipe/Align Recipes**: [references/jlceda_pro_api_pitfalls.md](./references/jlceda_pro_api_pitfalls.md)
+- **Reusable Builder Helper Library**: [scripts/jlceda_common_helpers.js](./scripts/jlceda_common_helpers.js)
+- **Generic Verification & Official Export Script**: [scripts/verify_and_export.js](./scripts/verify_and_export.js)
+- **Automated Quality Gate Auditor**: [scripts/audit_schematic.py](./scripts/audit_schematic.py)

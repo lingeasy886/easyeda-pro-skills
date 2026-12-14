@@ -1,0 +1,137 @@
+# easyeda-pro-skills
+
+> **AI Agent Skills for EasyEDA Pro / JLCEDA Pro (嘉立创 EDA 专业版)** — End-to-end schematic & PCB engineering workflows, real-time LCSC/JLCPCB SMT part sourcing, programmatic layout & routing helpers, native title-block LOGO replacement, automated DRC/netlist/geometry quality gates, and visual aesthetics standards.
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![EasyEDA Pro](https://img.shields.io/badge/EasyEDA_Pro-V4.x-0ea5e9.svg)](https://pro.lceda.cn/)
+[![Agent Skills](https://img.shields.io/badge/Agent_Skills-Compatible-22c55e.svg)](#quick-installation)
+
+---
+
+## ✨ Overview / 项目简介
+
+`easyeda-pro-skills` is an open-source collection of **AI Agent Skills** engineered for **EasyEDA Pro / JLCEDA Pro (嘉立创 EDA 专业版 V4.x)**, natively compatible with **Antigravity, Codex, Claude Code, Cursor**, and any standard `.agents/skills/` workflow.
+
+`easyeda-pro-skills` 是一套面向 **EasyEDA Pro / 嘉立创 EDA 专业版（V4.x）** 的开源 AI Agent 技能合集，兼容 **Antigravity、Codex、Claude Code、Cursor** 及标准 `.agents/skills/` 生态。
+
+By combining international schematic drafting standards (**IEC 61082 / IEEE 315 / IPC-2612 / ASME Y14.15**), empirically verified EasyEDA Pro CLI/API workarounds, reusable builder helpers, and strict automated quality gates, it enables AI agents to produce production-ready schematics with:
+
+- **True `0 Error / 0 Warning` DRC** (including official No-Connect `×` flags on every unused pin)
+- **100% Official LCSC SMT In-Stock Parts** (Basic Parts & `0402` prioritized, verified via live LCSC API)
+- **Zero-Defect Geometry** (`0` single-pin nets, `0` component-body wire crossings, `0` module-box overlaps, `0` cramped parallel wires)
+- **Engineering-Grade Visual Layout** (grid-aligned module boxes, theme-adaptive default colors, endpoint-anchored & column-aligned labels, zero-wire bypass caps, sideways ground flags)
+- **Multi-Sheet Architecture Front Matter** (non-electrical Sheet Index, Revision History, System Block Diagram & Power Tree with `0` DRC / `0` BOM pollution)
+- **Smart Metadata & Native Title-Block Branding** (auto-matches EDA/OS language, auto-populates drawer from active EDA account or hostname, and **natively replaces** the title block's built-in logo inside the `Sheet-Symbol` with your transparent PNG — zero overlay, zero stretching, zero white patch)
+
+---
+
+## 📦 Skills & Roadmap / 技能清单与路线图
+
+| Skill | Status | Highlights / 核心能力 |
+| :--- | :---: | :--- |
+| [`jlceda-pro-schematic`](./skills/jlceda-pro-schematic/SKILL.md) | ✅ Ready | 6-stage closed-loop schematic build & polish SOP · 15 engineering rules + 8 visual aesthetics rules + 14-item quality gate · multi-sheet Index & Block Diagram helpers · real-time LCSC SMT stock audit · native `replaceTitleBlockLogo()` & auto-aspect `placeLogo()` · cross-project DRC/netlist/geometry/PNG automated verifier |
+| `easyeda-pro-pcb` | 🚧 Planned | Modular pre-placement, power/ground plane partitioning & star-ground routing, differential-pair length/impedance checks, silkscreen cleanup & JLCPCB DFM/SMT auditing |
+| `easyeda-pro-bom-dfm` | 🚧 Planned | LCSC Basic-part substitution, SMT feeder-change cost optimization, one-click BOM / CPL / Gerber verification & release packaging |
+
+---
+
+## 🗂️ Repository Structure / 目录结构
+
+```text
+easyeda-pro-skills/
+├── README.md
+├── LICENSE
+├── .gitignore
+├── install.sh                                   # One-click global installer for Antigravity / Codex / Claude Code / .agents
+└── skills/
+    └── jlceda-pro-schematic/
+        ├── SKILL.md                             # Main skill specification & 6-stage closed-loop SOP
+        ├── references/
+        │   ├── rules_and_aesthetics.md          # 15 engineering rules + 8 aesthetics rules + 14-item quality gate
+        │   └── jlceda_pro_api_pitfalls.md       # Empirically verified EasyEDA Pro CLI/API pitfalls & enums
+        └── scripts/
+            ├── jlceda_common_helpers.js         # Reusable schematic builder helpers (bypassCap, gndSide, netLbl, markNoConnect, drawTable, drawBlockNode, placeLogo, replaceTitleBlockLogo)
+            ├── verify_and_export.js             # Project-agnostic DRC, netlist, BOM, geometry scan & official PNG ZIP exporter
+            └── audit_schematic.py               # Automated Quality Gate auditor (DRC / netlist / body-cross / parallel / LCSC stock)
+```
+
+---
+
+## 🚀 Quick Installation / 快速安装
+
+### Option 1: One-Click Global Install (Recommended / 推荐，全项目通用)
+
+```bash
+git clone https://github.com/lingeasy886/easyeda-pro-skills.git
+cd easyeda-pro-skills
+chmod +x install.sh
+./install.sh
+```
+
+`install.sh` copies `skills/*` into the standard global Agent skill directories:
+- `~/.gemini/config/skills/` (Antigravity)
+- `~/.agents/skills/` (Standard Agent Skills directory)
+- `~/.codex/skills/` (Codex)
+- `~/.claude/skills/` (Claude Code)
+
+### Option 2: Per-Repository Install (Team Git Sharing / 团队项目内共享)
+
+```bash
+mkdir -p /path/to/your-hardware-project/.agents/skills
+cp -R skills/jlceda-pro-schematic /path/to/your-hardware-project/.agents/skills/
+```
+
+---
+
+## 🛠️ Quick Usage / 使用示例
+
+### 1. Trigger via AI Agent Prompt
+
+Once installed, simply instruct your AI coding agent while your EasyEDA Pro project is open:
+
+- *"Design a precision buck + LDO power stage in my open EasyEDA Pro schematic using 100% LCSC Basic 0402 in-stock parts, grid-aligned module boxes, and verify 0 Error / 0 Warning DRC."*
+- *"在当前打开的嘉立创 EDA 工程中按规范精修原理图：消除导线穿器件本体、补全未使用引脚非连接标识、对齐分区框与网络标签，并导出官方高清 PNG 做全量门禁校验。"*
+- *"将我们团队的透明 LOGO（`eda/assets/logo.png`）原生替换进当前工程的标题栏图框，不要遮盖叠加也不要拉伸变形。"*
+
+### 2. Run the Built-In Automated Verification & Quality Gate
+
+```bash
+# 1. Run full DRC + Protel2 netlist + BOM + geometry scan + official vector PNG export (macOS example)
+env -u ELECTRON_RUN_AS_NODE "/Applications/嘉立创EDA(专业版).app/Contents/MacOS/LCEDA-Pro" invoke \
+  --session <LIVE_SESSION_ID> \
+  --code-file skills/jlceda-pro-schematic/scripts/verify_and_export.js > /tmp/verify.json
+
+# 2. Unpack official PNGs / netlist and enforce all Quality Gates (add --check-lcsc to verify live SMT stock)
+python3 skills/jlceda-pro-schematic/scripts/audit_schematic.py /tmp/verify.json \
+  --out-dir ./eda/exports --check-lcsc
+```
+
+---
+
+## ✅ Built-In Automated Quality Gate / 自动化质量门禁
+
+`audit_schematic.py` fails fast if **any** gate is violated:
+
+| Gate | Requirement |
+| :--- | :--- |
+| Official DRC (`eda.sch_Drc.check`) | `0` Errors, `0` Warnings |
+| Protel2 Netlist Integrity | `0` single-pin nets |
+| Module Box Layout | `0` overlapping boxes |
+| Wire-to-Body Clearance | `0` orthogonal wires crossing component bodies |
+| Parallel Bus Spacing | `0` tight parallel wires (`spacing <= 5u`, `overlap >= 25u`) |
+| LCSC SMT Stock (`--check-lcsc`) | `100%` real LCSC `C` codes with `stockNumber > 0` |
+
+---
+
+## 🤝 Contributing / 参与贡献
+
+Issues and Pull Requests are very welcome! Areas we are actively expanding:
+- Windows / Linux CLI wrapper paths & EasyEDA Pro V4/V5 API compatibility notes;
+- Building `easyeda-pro-pcb` (PCB placement, routing, copper pours, teardrops, silkscreen & DFM checks);
+- Reusable circuit block templates (USB-C PD, RS485, CAN, precision analog front-ends, MCU minimum systems).
+
+---
+
+## 📄 License
+
+Released under the [MIT License](./LICENSE).
