@@ -37,6 +37,12 @@ All 4 sheets below were generated, routed, audited, and exported end-to-end in *
 
 > Click any schematic preview above to view the full-resolution official vector PNG export (`1676 × 1191`).
 
+### Native Title-Block LOGO Replacement Detail (Zero Overlay · Zero Stretching · Alpha Preserved)
+
+The `replaceTitleBlockLogo()` helper natively replaces EasyEDA Pro's built-in title-block logo inside the `Sheet-Symbol` itself (**0 floating overlay objects**, transparent PNG preserved directly over the canvas grid, exact natural aspect ratio centered with inner margin, and active account author name auto-filled):
+
+![Native Title-Block LOGO Replacement](./assets/examples/uvled-driver/titleblock_logo_zoom.png)
+
 ---
 
 ## 📦 Skills & Roadmap / 技能清单与路线图
@@ -63,7 +69,8 @@ easyeda-pro-skills/
 │           ├── 00_Index_BlockDiagram.png
 │           ├── 01_Power_CC_CV.png
 │           ├── 02_Ref_DAC_ADC.png
-│           └── 03_MCU_USB_RS485.png
+│           ├── 03_MCU_USB_RS485.png
+│           └── titleblock_logo_zoom.png
 └── skills/
     └── jlceda-pro-schematic/
         ├── SKILL.md                             # Main skill specification & 6-stage closed-loop SOP
