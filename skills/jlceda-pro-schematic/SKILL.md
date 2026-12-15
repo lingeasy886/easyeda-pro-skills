@@ -7,6 +7,8 @@ description: >-
   edit, optimize, refactor, audit, verify, or export schematics in JLCEDA Pro /
   LCEDA-Pro, or to check LCSC SMT stock and produce zero-error / zero-warning
   schematics with engineering-grade visual layout.
+metadata:
+  version: "0.1.0"
 ---
 
 # JLCEDA Pro Schematic Engineering & Polishing Skill
