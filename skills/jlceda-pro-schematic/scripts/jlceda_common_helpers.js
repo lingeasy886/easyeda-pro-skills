@@ -320,12 +320,21 @@ async function gnd(net, pin, dx = 0, dy = 0, kind = 'Ground') {
 }
 
 // Sideways rotated GND (verified in JLCEDA Pro: rot=270 RIGHT ►, rot=90 LEFT ◄)
-async function gndSide(net, pin, dx = 20, kind = 'Ground') {
+// Keep stub compact (default dx = 10u); use gndSideDirect() (dx = 0) whenever unobstructed.
+async function gndSide(net, pin, dx = 10, kind = 'Ground') {
   const tx = snap5(pin.x + dx), ty = pin.y;
   if (Math.abs(pin.x - tx) > 0.1) await wire([pin.x, pin.y, tx, ty]);
   const rot = dx >= 0 ? 270 : 90;
   await eda.sch_PrimitiveComponent.createNetFlag(kind, net, tx, ty, rot, false);
   trackPt(tx, ty, dx >= 0 ? 4 : 28, dx >= 0 ? 28 : 4, 16, 16);
+}
+
+// Direct zero-wire sideways GND flag docked directly onto pin tip (use whenever clearance permits)
+async function gndSideDirect(net, pin, side = 'right', kind = 'Ground') {
+  const goRight = side === 'right';
+  const rot = goRight ? 270 : 90;
+  await eda.sch_PrimitiveComponent.createNetFlag(kind, net, pin.x, pin.y, rot, false);
+  trackPt(pin.x, pin.y, goRight ? 4 : 28, goRight ? 28 : 4, 16, 16);
 }
 
 // Zero-wire standalone bypass cap (direct Power top & Ground bottom)
@@ -345,7 +354,7 @@ async function setNetLabelAlign(wireObj, net, alignMode) {
   } catch (e) {}
 }
 
-// Endpoint-anchored NetLabel (LEFT_BOTTOM=3 for left exit, RIGHT_BOTTOM=9 for right exit)
+// Endpoint-anchored NetLabel (default LEFT_BOTTOM=3 for left exit, RIGHT_BOTTOM=9 for right exit; NEVER center!)
 async function netLbl(net, pin, dx = 45) {
   const textW = Math.ceil((net.length * 6.5 + 8) / 5) * 5;
   const stub = Math.max(Math.abs(dx), textW);
@@ -359,13 +368,28 @@ async function netLbl(net, pin, dx = 45) {
   else trackPt(tx, ty, 4, stub, 6, 14);
 }
 
-// Centered NetLabel (ONLY for internal trunks with no free endpoint: CENTER_BOTTOM=6)
+// Column-aligned endpoint-anchored NetLabel: extends from pin to an exact shared outer X line
+// Use this for ALL pins on the same IC side (including EN/BOOT/RST) so the entire column aligns flush!
+async function netLblToX(net, pin, targetX) {
+  const tx = snap5(targetX);
+  const ty = pin.y;
+  const goRight = tx > pin.x;
+  const wObj = await wire([pin.x, pin.y, tx, ty]);
+  await eda.sch_PrimitiveAttribute.createNetLabel(tx, ty, net);
+  await setNetLabelAlign(wObj, net, goRight ? 9 : 3);
+  const span = Math.abs(tx - pin.x);
+  if (goRight) trackPt(tx, ty, span, 4, 6, 14);
+  else trackPt(tx, ty, 4, span, 6, 14);
+}
+
+// Internal-wire NetLabel: keeps JLCEDA Pro default LEFT_BOTTOM=3 (NEVER sets CENTER_BOTTOM=6)
+// Prefer pulling a free endpoint stub with netLbl()/netLblToX() whenever possible.
 async function netLblMid(net, x, y, wireObj) {
   const lx = snap5(x), ly = snap5(y);
   await eda.sch_PrimitiveAttribute.createNetLabel(lx, ly, net);
-  await setNetLabelAlign(wireObj, net, 6);
-  const halfW = Math.ceil((net.length * 6.5) / 2);
-  trackPt(lx, ly, halfW, halfW, 6, 14);
+  await setNetLabelAlign(wireObj, net, 3);
+  const textW = Math.ceil(net.length * 6.5);
+  trackPt(lx, ly, 4, textW, 6, 14);
 }
 
 async function port(net, dir, pin, dx = -20) {

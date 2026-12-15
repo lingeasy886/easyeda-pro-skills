@@ -85,17 +85,34 @@ def main() -> int:
     for ps in v.get("pageStats", []):
         total_parts += ps.get("parts", 0)
         overlaps = find_box_overlaps(ps.get("boxes", []))
+        comp_overlaps = ps.get("compOverlaps", [])
+        label_hits = ps.get("labelBodyHits", [])
         body_hits = ps.get("orthBodyHits", [])
+        flag_hits = ps.get("flagInterference", [])
+        micro_jogs = ps.get("microJogs", [])
+        center_nls = ps.get("centerNetLabels", [])
         tight_par = ps.get("tightParallel", [])
         print(
             f"  {ps['name']}: parts={ps['parts']}, wires={ps['wires']}, "
             f"boxes={len(ps.get('boxes', []))}, boxOverlaps={len(overlaps)}, "
-            f"bodyHits={len(body_hits)}, tightParallel={len(tight_par)}"
+            f"compOverlaps={len(comp_overlaps)}, labelHits={len(label_hits)}, "
+            f"bodyHits={len(body_hits)}, flagInterf={len(flag_hits)}, "
+            f"microJogs={len(micro_jogs)}, centerNLs={len(center_nls)}, tightParallel={len(tight_par)}"
         )
         if overlaps:
             failures.append(f"{ps['name']}: {len(overlaps)} box overlaps: {overlaps}")
+        if comp_overlaps:
+            failures.append(f"{ps['name']}: {len(comp_overlaps)} component/flag overlaps: {comp_overlaps[:5]}")
+        if label_hits:
+            failures.append(f"{ps['name']}: {len(label_hits)} NetLabel-to-IC overlaps: {label_hits[:5]}")
         if body_hits:
             failures.append(f"{ps['name']}: {len(body_hits)} orthogonal body hits: {body_hits[:5]}")
+        if flag_hits:
+            failures.append(f"{ps['name']}: {len(flag_hits)} wire-to-flag interferences: {flag_hits[:5]}")
+        if micro_jogs:
+            failures.append(f"{ps['name']}: {len(micro_jogs)} micro-jogs: {micro_jogs[:5]}")
+        if center_nls:
+            failures.append(f"{ps['name']}: {len(center_nls)} center-anchored NetLabels: {center_nls[:5]}")
         if tight_par:
             failures.append(f"{ps['name']}: {len(tight_par)} tight parallel wires: {tight_par[:5]}")
     print(f"  TOTAL PARTS: {total_parts} (BOM rows: {v.get('bomCount', 0)})")
@@ -132,15 +149,24 @@ def main() -> int:
     if not b64 or b64.startswith("ERR:"):
         failures.append(f"Official PNG export failed: {b64[:120]}")
     else:
-        with zipfile.ZipFile(io.BytesIO(base64.b64decode(b64))) as zf:
-            for name in zf.namelist():
-                data = zf.read(name)
-                base = os.path.basename(name)
-                # Strip leading schematic title prefix if present ("<SCH>_<Page>.png" -> keep clean basename)
-                out_path = os.path.join(args.out_dir, base)
-                with open(out_path, "wb") as outf:
-                    outf.write(data)
-                print(f"  Saved {out_path} ({len(data)} bytes)")
+        raw_bytes = base64.b64decode(b64)
+        if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            base = os.path.basename(v.get("pngZipName") or "schematic.png")
+            if not base.lower().endswith(".png"):
+                base += ".png"
+            out_path = os.path.join(args.out_dir, base)
+            with open(out_path, "wb") as outf:
+                outf.write(raw_bytes)
+            print(f"  Saved {out_path} ({len(raw_bytes)} bytes)")
+        else:
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                for name in zf.namelist():
+                    data = zf.read(name)
+                    base = os.path.basename(name)
+                    out_path = os.path.join(args.out_dir, base)
+                    with open(out_path, "wb") as outf:
+                        outf.write(data)
+                    print(f"  Saved {out_path} ({len(data)} bytes)")
 
     if args.check_lcsc:
         print("\n=== 5. LIVE LCSC SMT STOCK CHECK ===")
@@ -161,7 +187,7 @@ def main() -> int:
         for f in failures:
             print(f"  - {f}")
         return 1
-    print("PASSED ALL QUALITY GATES (0 DRC, 0 single-pin nets, 0 box overlaps, 0 body hits, 0 tight parallels)!")
+    print("PASSED ALL QUALITY GATES (0 DRC, 0 single-pin nets, 0 box overlaps, 0 comp/flag/label overlaps, 0 body hits, 0 flag interference, 0 micro-jogs, 0 center NetLabels, 0 tight parallels)!")
     return 0
 
 

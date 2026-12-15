@@ -34,22 +34,83 @@ for (const p of pages) {
   const wires = await eda.sch_PrimitiveWire.getAll();
   const rects = await eda.sch_PrimitiveRectangle.getAll();
   const parts = comps.filter((c) => c.getState_ComponentType() === 'part');
+  const flags = comps.filter((c) => c.getState_ComponentType() === 'netflag');
 
-  // Build interior bounding boxes for 2-pin passives to detect orthogonal body crossings
+  // Helper: fetch exact symbol PART BBOX (Y-up local coords) cached by symbol UUID
+  const symBboxCache = {};
+  async function getLocalPartBbox(comp) {
+    const sym = comp.getState_Symbol?.();
+    const symUuid = sym && sym.uuid;
+    if (!symUuid) return null;
+    if (!symBboxCache[symUuid]) {
+      const map = {};
+      try {
+        const src = await eda.lib_Symbol.getDocumentSource(symUuid, 'project');
+        if (typeof src === 'string') {
+          for (const ln of src.split('\n')) {
+            if (!ln.includes('"type":"PART"')) continue;
+            const sep = ln.indexOf('||');
+            if (sep < 0) continue;
+            const head = JSON.parse(ln.slice(0, sep));
+            let bodyStr = ln.slice(sep + 2).trim();
+            if (bodyStr.endsWith('|')) bodyStr = bodyStr.slice(0, -1);
+            const body = JSON.parse(bodyStr);
+            if (Array.isArray(body.BBOX) && body.BBOX.length === 4) {
+              if (!map.__default) map.__default = body.BBOX;
+              if (head.id) map[head.id] = body.BBOX;
+              if (body.title) map[body.title] = body.BBOX;
+            }
+          }
+        }
+      } catch (e) {}
+      symBboxCache[symUuid] = map;
+    }
+    const map = symBboxCache[symUuid];
+    const sub = comp.getState_SubPartName?.();
+    return (sub && map[sub]) || map.__default || null;
+  }
+
+  function transformBbox(bbox, cx, cy, rotDeg, mirror) {
+    const [lx1, ly1, lx2, ly2] = bbox;
+    const rad = ((rotDeg || 0) * Math.PI) / 180;
+    const cs = Math.cos(rad), sn = Math.sin(rad);
+    const corners = [
+      [lx1, ly1], [lx2, ly1], [lx2, ly2], [lx1, ly2],
+    ];
+    let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+    for (const [lx, ly] of corners) {
+      const mx = mirror ? -lx : lx;
+      const wx = cx + mx * cs - ly * sn;
+      const wy = cy + mx * sn + ly * cs;
+      if (wx < minX) minX = wx;
+      if (wx > maxX) maxX = wx;
+      if (wy < minY) minY = wy;
+      if (wy > maxY) maxY = wy;
+    }
+    return { minX, maxX, minY, maxY };
+  }
+
+  // Build exact symbol bounding boxes for ALL parts (2-pin passives AND multi-pin ICs/connectors/relays/switches)
   const bodyBoxes = [];
   for (const c of parts) {
     const des = c.getState_Designator();
     const pins = (await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(c.getState_PrimitiveId())) || [];
-    if (pins.length === 2) {
+    const pinPts = pins.map((pin) => [pin.getState_X(), pin.getState_Y()]);
+    const localBbox = await getLocalPartBbox(c);
+    let wb = null;
+    if (localBbox) {
+      wb = transformBbox(localBbox, c.getState_X(), c.getState_Y(), c.getState_Rotation(), c.getState_Mirror());
+    } else if (pins.length === 2) {
       const p1 = pins[0], p2 = pins[1];
       const cx = (p1.getState_X() + p2.getState_X()) / 2;
       const cy = (p1.getState_Y() + p2.getState_Y()) / 2;
       const isV = Math.abs(p1.getState_X() - p2.getState_X()) < 1;
       const hw = isV ? 6 : Math.abs(p1.getState_X() - p2.getState_X()) / 2 - 4;
       const hh = isV ? Math.abs(p1.getState_Y() - p2.getState_Y()) / 2 - 4 : 6;
-      if (hw > 0 && hh > 0) {
-        bodyBoxes.push({ des, minX: cx - hw, maxX: cx + hw, minY: cy - hh, maxY: cy + hh });
-      }
+      if (hw > 0 && hh > 0) wb = { minX: cx - hw, maxX: cx + hw, minY: cy - hh, maxY: cy + hh };
+    }
+    if (wb) {
+      bodyBoxes.push({ des, minX: wb.minX, maxX: wb.maxX, minY: wb.minY, maxY: wb.maxY, pinPts, pinCount: pins.length });
     }
     bomRows.push({
       page: p.name,
@@ -60,27 +121,136 @@ for (const p of pages) {
     });
   }
 
-  // Scan all orthogonal wire segments for component-body crossings & <=5u cramped parallel wires
+  // Build exact bounding boxes for Power/Ground NetFlags
+  const flagBoxes = [];
+  for (const f of flags) {
+    const net = f.getState_Net?.() || '';
+    const pins = (await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(f.getState_PrimitiveId())) || [];
+    const pinPt = pins.length ? [pins[0].getState_X(), pins[0].getState_Y()] : [f.getState_X(), f.getState_Y()];
+    const localBbox = await getLocalPartBbox(f);
+    if (localBbox) {
+      const wb = transformBbox(localBbox, f.getState_X(), f.getState_Y(), f.getState_Rotation(), f.getState_Mirror());
+      flagBoxes.push({ net, pinPt, minX: wb.minX, maxX: wb.maxX, minY: wb.minY, maxY: wb.maxY });
+    }
+  }
+
+  // 1. Detect component-to-component overlaps (including passives/switches/flags placed inside IC bodies!)
+  const compOverlaps = [];
+  for (let i = 0; i < bodyBoxes.length; i++) {
+    for (let j = i + 1; j < bodyBoxes.length; j++) {
+      const a = bodyBoxes[i], b = bodyBoxes[j];
+      const ox = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX);
+      const oy = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY);
+      if (ox > 1.5 && oy > 1.5) {
+        compOverlaps.push({ a: a.des, b: b.des, ox: Math.round(ox * 10) / 10, oy: Math.round(oy * 10) / 10 });
+      }
+    }
+  }
+  for (const fb of flagBoxes) {
+    for (const pb of bodyBoxes) {
+      const ox = Math.min(fb.maxX, pb.maxX) - Math.max(fb.minX, pb.minX);
+      const oy = Math.min(fb.maxY, pb.maxY) - Math.max(fb.minY, pb.minY);
+      if (ox > 2.0 && oy > 2.0) {
+        compOverlaps.push({ a: `Flag(${fb.net})`, b: pb.des, ox: Math.round(ox * 10) / 10, oy: Math.round(oy * 10) / 10 });
+      }
+    }
+  }
+
+  // 2. Scan all orthogonal wire segments for component-body crossings, flag interference, label-body overlap, micro-jogs, tight parallels & center NetLabels
   const orthBodyHits = [];
+  const flagInterference = [];
+  const centerNetLabels = [];
+  const labelBodyHits = [];
+  const microJogs = [];
   const segs = [];
   for (const w of wires) {
+    // Check named NetLabels on this wire for forbidden center alignment AND component-body text overlap
+    try {
+      const kids = await eda.sch_PrimitiveAttribute.getAll(w.getState_PrimitiveId());
+      for (const k of kids || []) {
+        if (k.getState_Key() === 'Name' && k.getState_Value()) {
+          const val = k.getState_Value();
+          const lx = k.getState_X(), ly = k.getState_Y();
+          const am = k.getState_AlignMode();
+          if (am === 4 || am === 5 || am === 6) {
+            centerNetLabels.push({ net: val, x: lx, y: ly, alignMode: am });
+          }
+          // Estimate NetLabel rendered text bounding box (horizontal text sits ~10u above anchor y)
+          const rot = Math.round(k.getState_Rotation() || 0) % 180;
+          if (rot === 0) {
+            const estW = Math.max(12, val.length * 5.8);
+            const estH = 10;
+            let tMinX = lx, tMaxX = lx + estW;
+            if (am === 7 || am === 8 || am === 9) { tMinX = lx - estW; tMaxX = lx; }
+            else if (am === 4 || am === 5 || am === 6) { tMinX = lx - estW / 2; tMaxX = lx + estW / 2; }
+            const tMinY = ly + 1.5, tMaxY = ly + estH;
+            for (const b of bodyBoxes) {
+              if (b.pinCount < 3) continue; // Check multi-pin IC / connector / relay / switch bodies
+              const ox = Math.min(tMaxX, b.maxX) - Math.max(tMinX, b.minX);
+              const oy = Math.min(tMaxY, b.maxY) - Math.max(tMinY, b.minY);
+              if (ox > 3 && oy > 2) {
+                labelBodyHits.push({ net: val, des: b.des, x: lx, y: ly, ox: Math.round(ox), oy: Math.round(oy) });
+              }
+            }
+          }
+        }
+      }
+    } catch (e) {}
+
     const line = w.getState_Line();
     if (!line || !line.length) continue;
     const partsArr = Array.isArray(line[0]) ? line : [line];
+    const wireSegs = [];
     for (const seg of partsArr) {
-      for (let i = 0; i + 2 < seg.length; i += 2) {
+      // JLCEDA Pro stores merged multi-segment wires as flat 4-number segment tuples [x1,y1,x2,y2, x3,y3,x4,y4,...]
+      // Step by 4 when length % 4 === 0 so consecutive independent segments never create phantom jumps!
+      const step = seg.length % 4 === 0 ? 4 : 2;
+      for (let i = 0; i + 3 < seg.length; i += step) {
         const x1 = seg[i], y1 = seg[i + 1], x2 = seg[i + 2], y2 = seg[i + 3];
         const isH = Math.abs(y1 - y2) < 0.5;
         const isV = Math.abs(x1 - x2) < 0.5;
         if (!isH && !isV) continue;
-        segs.push({ x1, y1, x2, y2, isH, isV });
+        const segLen = Math.hypot(x2 - x1, y2 - y1);
+        if (segLen < 0.5) continue;
+        const sObj = { x1, y1, x2, y2, isH, isV, len: segLen };
+        segs.push(sObj);
+        wireSegs.push(sObj);
         const loX = Math.min(x1, x2), hiX = Math.max(x1, x2);
         const loY = Math.min(y1, y2), hiY = Math.max(y1, y2);
         for (const b of bodyBoxes) {
-          if (hiX > b.minX && loX < b.maxX && hiY > b.minY && loY < b.maxY) {
+          // Inset interior by 2u so wires terminating at outer perimeter pins don't false-positive
+          const inMinX = b.minX + 2, inMaxX = b.maxX - 2;
+          const inMinY = b.minY + 2, inMaxY = b.maxY - 2;
+          if (inMinX >= inMaxX || inMinY >= inMaxY) continue;
+          if (hiX > inMinX && loX < inMaxX && hiY > inMinY && loY < inMaxY) {
             orthBodyHits.push({ des: b.des, seg: [x1, y1, x2, y2] });
           }
         }
+        for (const fb of flagBoxes) {
+          const fMinX = fb.minX + 1.5, fMaxX = fb.maxX - 1.5;
+          const fMinY = fb.minY + 1.5, fMaxY = fb.maxY - 1.5;
+          if (fMinX >= fMaxX || fMinY >= fMaxY) continue;
+          const hitsPin1 = Math.hypot(x1 - fb.pinPt[0], y1 - fb.pinPt[1]) < 1;
+          const hitsPin2 = Math.hypot(x2 - fb.pinPt[0], y2 - fb.pinPt[1]) < 1;
+          if (hitsPin1 || hitsPin2) continue;
+          if (hiX > fMinX && loX < fMaxX && hiY > fMinY && loY < fMaxY) {
+            flagInterference.push({ flag: fb.net, pin: fb.pinPt, seg: [x1, y1, x2, y2] });
+          }
+        }
+      }
+    }
+    // Detect tiny <=6u micro-elbows on non-flag wires (two perpendicular segments meeting at a corner, both <=6u)
+    const touchesFlag = wireSegs.some((s) =>
+      flagBoxes.some(
+        (fb) =>
+          Math.hypot(s.x1 - fb.pinPt[0], s.y1 - fb.pinPt[1]) < 1 ||
+          Math.hypot(s.x2 - fb.pinPt[0], s.y2 - fb.pinPt[1]) < 1
+      )
+    );
+    if (!touchesFlag && wireSegs.length === 2) {
+      const [a, b] = wireSegs;
+      if (a.isH !== b.isH && a.len <= 6.5 && b.len <= 6.5) {
+        microJogs.push({ a: [a.x1, a.y1, a.x2, a.y2], b: [b.x1, b.y1, b.x2, b.y2] });
       }
     }
   }
@@ -122,7 +292,12 @@ for (const p of pages) {
     parts: parts.length,
     totalComps: comps.length,
     wires: wires.length,
+    compOverlaps,
+    labelBodyHits,
     orthBodyHits,
+    flagInterference,
+    microJogs,
+    centerNetLabels,
     tightParallel,
     boxes,
   });

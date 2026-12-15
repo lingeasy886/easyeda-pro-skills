@@ -145,7 +145,11 @@ python3 skills/jlceda-pro-schematic/scripts/audit_schematic.py /tmp/verify.json 
 | Official DRC (`eda.sch_Drc.check`) | `0` Errors, `0` Warnings |
 | Protel2 Netlist Integrity | `0` single-pin nets |
 | Module Box Layout | `0` overlapping boxes |
-| Wire-to-Body Clearance | `0` orthogonal wires crossing component bodies |
+| Component & Flag Clearance | `0` overlapping component/flag bodies (incl. inside multi-pin ICs) |
+| NetLabel-to-IC Clearance | `0` NetLabel text boxes overlapping multi-pin IC/component bodies |
+| Wire-to-Body & Flag Clearance | `0` orthogonal wires crossing ANY component body or Power/GND flag |
+| Micro-Jog / Elbow Elimination | `0` tiny `<= 6u` micro-elbows between connected pins |
+| NetLabel Origin Standard | `0` center-anchored NetLabels (`alignMode` in `{4, 5, 6}`) |
 | Parallel Bus Spacing | `0` tight parallel wires (`spacing <= 5u`, `overlap >= 25u`) |
 | LCSC SMT Stock (`--check-lcsc`) | `100%` real LCSC `C` codes with `stockNumber > 0` |
 

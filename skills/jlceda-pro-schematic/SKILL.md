@@ -11,7 +11,7 @@ description: >-
 
 # JLCEDA Pro Schematic Engineering & Polishing Skill
 
-Follow this 6-stage closed-loop SOP to build or polish schematics in **JLCEDA Pro (嘉立创 EDA 专业版)** to engineering-grade electrical and visual standards (**0 Error / 0 Warning DRC**, **0 single-pin nets**, **0 body crossings**, **0 box overlaps**, **100% official LCSC SMT in-stock parts**).
+Follow this 6-stage closed-loop SOP to build or polish schematics in **JLCEDA Pro (嘉立创 EDA 专业版)** to engineering-grade electrical and visual standards (**0 Error / 0 Warning DRC**, **0 single-pin nets**, **0 component/flag/label overlaps**, **0 body crossings**, **0 micro-jogs**, **0 center-anchored NetLabels**, **0 box overlaps**, **100% official LCSC SMT in-stock parts**).
 
 ## Hard Non-Negotiable Principles
 
@@ -78,12 +78,17 @@ env -u ELECTRON_RUN_AS_NODE "/Applications/嘉立创EDA(专业版).app/Contents/
 
 ### Stage 4 — Engineering Routing & Visual Polishing
 Apply the full rulebook in [references/rules_and_aesthetics.md](./references/rules_and_aesthetics.md). Key daily rules:
-- **Shortest paths & zero avoidable steps**: align two connected components on one straight line (compensate symbol pin offsets like `-5u`), compress long middle wires between series passives, keep peripheral pull-ups tight.
+- **Coaxial straight-line alignment, direct 1-to-1 pin mating, direct shunt docking & zero micro-jogs**: Align directly connected pins coaxially (`pinA.x === pinB.x` or `pinA.y === pinB.y`, e.g., pull-up `R` → switch pin, vertical resistor directly atop a MOSFET drain) so connections are single straight lines with **zero small Z-bends or `5–10u` micro-elbows** (rotate passives if needed rather than introducing a tiny turn). Whenever two components connect strictly **1-to-1 in series** with no intermediate T-branch and no external alignment constraint (e.g., series resistor → LED, drain resistor → MOSFET drain), **mate their pins directly pin-to-pin (`0` intermediate wire)**. For **shunt capacitors, clamp diodes, and pull-down resistors** hanging from a horizontal signal/power line (e.g., RC low-pass filter caps, output filter caps, gate pull-downs), **dock the shunt part's top pin directly onto the horizontal line (`0` vertical drop wire)** so it saves vertical space and eliminates label/line collisions below.
+- **Flatten main trunks (no U-shaped dips)**: Keep main horizontal/vertical signal and power rails flattened in a straight line (e.g., input connector → fuse → series protection diode straight across), and drop a clean vertical T-branch down to shunt devices (TVS, filter caps, pull-downs) — never dip the main line down to a shunt pin and climb back up.
+- **Compact main-loop placement & continuous local bus rails**: Keep primary loop components (e.g., buck/boost output inductor, pass element, series filter) tight and close to their driving IC pin — never float an inductor high/far away on long blank detour wires. Wire the stage output directly into ONE continuous local output bus rail connecting its feedback divider, output capacitors, and test point, and place the single shared **output power rail flag at the final/downstream end above the last output filter capacitor** (rather than upstream before the capacitors) so left-to-right power flow is immediately clear.
+- **Zero component / symbol / flag / NetLabel / wire interference**: NEVER place any passive, switch, power/GND flag, NetLabel text, or wire inside or crossing another component's symbol body (including multi-pin ICs, cascaded logic gates, relays, connectors, switches), and NEVER let wires cross through any `Power`/`Ground` symbol stem/bars/text. When two cascaded ICs need a NetLabel between them, leave `≥ labelWidth + 25u` horizontal pitch or route a clean L-drop into open whitespace below the upstream IC. Keep **≥2-grid (`≥20u`) spacing** between parallel bus wires.
+- **Direct pin-to-flag docking & ultra-short IC power/ground stubs (`≤10u`)**: Whenever clearance permits (no adjacent-pin, body, wire, or text collision), dock `Power` and `Ground` flags directly onto component pins (`dx = 0, dy = 0`) — including bypass caps, op-amp supply pins (`V+`/`V-`), pull-ups/pull-downs, MOSFET sources, switches, and test points. When an extension wire IS needed to clear neighboring pins on an IC or connector, keep each leg **compact (`5–10u` max, never `20–30u` long trailing stems)**.
 - **No 4-way crosses (`+`)**: split every 4-way node into two clean 3-way T-junctions offset by `≥15u`.
-- **Zero wire crossing component bodies** & **≥2-grid (`≥20u`) spacing** between parallel bus wires.
-- **Zero-wire bypass caps**: mate `Power` and `Ground` flags directly onto standalone bypass cap pins; align multi-cap groups by rendered graphic silhouette.
-- **Sideways ground flags (`gndSide`)**: on side/top GND pins, exit horizontally and rotate `Ground`/`AnalogGround` (`rot=270` right `►`, `rot=90` left `◄`) instead of drawing upside-down U arches.
-- **Strict endpoint-anchored NetLabels + column alignment**: anchor every free-endpoint label to the exact free endpoint (`alignMode = 3` left, `9` right; `6` centered only on internal no-endpoint wires), and align all labels/ports in the same IC column to the longest label's X coordinate.
+- **Sideways ground flags (`gndSide`)**: on side/top GND pins (when not directly dockable or tied to a shared vertical GND trunk), exit horizontally with a tight `5–10u` stub (default `10u`) and rotate `Ground`/`AnalogGround` (`rot=270` right `►`, `rot=90` left `◄`) instead of drawing upside-down U arches.
+- **Strict NetLabel origin (`3`/`9`, NEVER center) & full-column alignment**:
+  - Keep JLCEDA Pro's default **Bottom-Left origin (`alignMode = 3`)** on left-exiting stubs (snapped to the exact left free endpoint), and optionally **Bottom-Right (`alignMode = 9`)** on right-exiting stubs (snapped to the exact right free endpoint).
+  - **NEVER change a NetLabel's origin to Center (`alignMode = 6` / `5` / `4`)** in normal wiring — centered origins break clean endpoint snapping onto wire tips. Even on internal horizontal trunks, use left-anchored (`alignMode = 3`) or pull a clean endpoint stub.
+  - **Align EVERY label on the same IC side/column** (including `EN`, `BOOT`, `RST`, power/control pins on that side) to ONE exact outer alignment coordinate (`netLblToX`), sized to the longest label in that column.
 - **Rotate/mirror 3-pin clamps** (e.g., `BAT54S`) for straight-through vertical/horizontal connections without U-turns.
 - **Mark all unused pins with No-Connect (`×`)** using `{ x: pin.x, y: pin.y, noConnected: true }`.
 - **Add concise PCB DFX notes** (impedance, trace width, Kelvin sense, star ground) in default color (`null`).
@@ -105,7 +110,12 @@ The auditor fails immediately if **any** of the following is non-zero:
 - `DRC errors or warnings > 0`
 - `Single-pin nets > 0`
 - `Module box overlaps > 0`
-- `Orthogonal wires crossing component bodies > 0`
+- `Component-to-component body overlaps (including parts/flags inside IC bodies) > 0`
+- `NetLabel text overlapping component bodies > 0`
+- `Orthogonal wires crossing ANY component body (2-pin passives AND multi-pin ICs/connectors/relays/switches) > 0`
+- `Wires interfering with Power/Ground NetFlag symbols > 0`
+- `Tiny micro-jogs / short-turn elbows (<= 10u consecutive turns with <= 6u leg) > 0`
+- `Center-anchored NetLabels (alignMode in {4, 5, 6}) > 0`
 - `Tight parallel wires (spacing <= 5u, overlap >= 25u) > 0`
 
 ### Stage 6 — Visual Inspection & Iterative Polish

@@ -11,6 +11,11 @@ TARGETS=(
   "${HOME}/.claude/skills"
 )
 
+# Also sync into T3 Antigravity user skill directories if present
+for t3_cfg in "${HOME}"/.t3/userdata/providers/antigravity/*/config/skills; do
+  [ -d "${t3_cfg}" ] && TARGETS+=("${t3_cfg}")
+done
+
 for skill_dir in "${SKILLS_SRC}"/*; do
   [ -d "${skill_dir}" ] || continue
   skill_name="$(basename "${skill_dir}")"
