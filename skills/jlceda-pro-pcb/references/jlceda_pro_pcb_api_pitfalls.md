@@ -14,6 +14,7 @@ env -u ELECTRON_RUN_AS_NODE '/Applications/嘉立创EDA(专业版).app/Contents/
 - `importChanges()` 交互模式可能在确认前就返回 true。已确认需要全量同步时，`await eda.pcb_Document.importChanges(schUuid, true)` 会跳过确认并等待；再核对位号、封装、焊盘和网络。不要将强制导入用作重试或审查的默认步骤。
 - `ok:true` 仅说明脚本运行成功。检查写入返回值、重新 get 对象，并确认 `save()` 成功。CLI 超时不代表中止；先读回状态再决定是否补写。`beginCommandGroup` / `commitCommandGroup` / `rollbackCommandGroup` 在此版本可用。提交前抛错可回滚，组内不要等待人工操作。
 - **切勿通过枚举全部图元实现重跑。** `pcb_PrimitivePad.getAllPrimitiveId()` 会包括器件焊盘。删除仅限记录过、已再次核实来源的 ID。`getAll()` 的首参数因类而异；`Polyline.getAll(11)` 不等于按板框层筛选。可无参获取后按 `getState_Layer()` 过滤。
+- **规则先确认再写入。** `pcb_Drc.getCurrentRuleConfiguration()` 已用于读取当前规则；具体网络类、间距、线与过孔等写入接口尚未在本记录中验证。先查当前版本的 `LCEDA-Pro doc api` 并小范围读回，不凭类名猜接口，不用默认配置覆盖现有规则。使用者确认的是具体规则方案和版本；板材、铜厚或受控信号改变后先重算与复核。
 
 ## 几何、单位、图层
 

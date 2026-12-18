@@ -19,6 +19,10 @@ const BOXES = [];
 
 const snap10 = (v) => Math.round(v / 10) * 10;
 const snap5 = (v) => Math.round(v / 5) * 5;
+// Secondary spacing target between the aligned signal NetLabel (text/label extent) and its
+// component electrical connection point: about 20u (four 5u snap steps).
+// Alignment across the whole component-side group takes priority over exact spacing.
+const NET_LABEL_TARGET_CLEARANCE = 20;
 
 /**
  * Resolve schematic drawer/author name:
@@ -48,6 +52,11 @@ async function getUiLanguage(fallbackLocale = '') {
   return fallbackLocale || (typeof HOST_LOCALE !== 'undefined' ? HOST_LOCALE : 'zh-Hans');
 }
 
+/**
+ * DESTRUCTIVE full-page rebuild: removes every non-sheet primitive on this page.
+ * Use only for a new page or a page explicitly included in an overall design rebuild.
+ * Never call during a local 改图 (drawing revision) or on an unaffected sheet.
+ */
 async function initPage(pageUuid, pageName) {
   const tabId = await eda.dmt_EditorControl.openDocument(pageUuid);
   if (tabId) {
@@ -298,6 +307,8 @@ async function link(a, b, preferHFirst = true) {
 async function linkViaX(a, b, mx) { return await wire([a.x, a.y, mx, a.y, mx, b.y, b.x, b.y]); }
 async function linkViaY(a, b, my) { return await wire([a.x, a.y, a.x, my, b.x, my, b.x, b.y]); }
 
+// Native Power/Ground NetFlags are the conventional way to draw supply rails and ground domains.
+// Never replace +3.3V_DIG / DGND / other power-ground rails with ordinary netLbl() text tags.
 async function pwr(net, pin, dx = 0, dy = 0, forceRot = null) {
   const tx = snap5(pin.x + dx), ty = snap5(pin.y + dy);
   if (Math.abs(pin.x - tx) > 0.1 || Math.abs(pin.y - ty) > 0.1) {
@@ -354,10 +365,13 @@ async function setNetLabelAlign(wireObj, net, alignMode) {
   } catch (e) {}
 }
 
-// Endpoint-anchored NetLabel (default LEFT_BOTTOM=3 for left exit, RIGHT_BOTTOM=9 for right exit; NEVER center!)
-async function netLbl(net, pin, dx = 45) {
-  const textW = Math.ceil((net.length * 6.5 + 8) / 5) * 5;
-  const stub = Math.max(Math.abs(dx), textW);
+// Endpoint-anchored isolated signal NetLabel: target about 20u clear gap to the pin/connection point.
+// Total lead ≈ label width + 20u (rounded to grid); not a fixed 20u lead.
+// Default LEFT_BOTTOM=3 for left exit, RIGHT_BOTTOM=9 for right exit; NEVER center.
+async function netLbl(net, pin, dx = NET_LABEL_TARGET_CLEARANCE) {
+  const textW = Math.max(20, Math.ceil((net.length * 6.5) / 5) * 5);
+  const minLead = textW + NET_LABEL_TARGET_CLEARANCE;
+  const stub = Math.max(Math.abs(dx), minLead);
   const goRight = dx >= 0;
   const tx = snap5(pin.x + (goRight ? stub : -stub));
   const ty = pin.y;
@@ -368,8 +382,10 @@ async function netLbl(net, pin, dx = 45) {
   else trackPt(tx, ty, 4, stub, 6, 14);
 }
 
-// Column-aligned endpoint-anchored NetLabel: extends from pin to an exact shared outer X line
-// Use this for ALL pins on the same IC side (including EN/BOOT/RST) so the entire column aligns flush!
+// Aligned-column endpoint-anchored NetLabel: extends from pin to an exact shared outer X line.
+// Alignment is primary. Group by component side, choose one shared X for the whole group, then aim
+// for about 20u clear space between rendered label text and pin. Longer/shorter gaps are secondary;
+// do not reject an aligned target or move one label off-column to force exact 20u.
 async function netLblToX(net, pin, targetX) {
   const tx = snap5(targetX);
   const ty = pin.y;
@@ -383,7 +399,7 @@ async function netLblToX(net, pin, targetX) {
 }
 
 // Internal-wire NetLabel: keeps JLCEDA Pro default LEFT_BOTTOM=3 (NEVER sets CENTER_BOTTOM=6)
-// Prefer pulling a free endpoint stub with netLbl()/netLblToX() whenever possible.
+// Inside a column group prefer netLblToX() with one shared X; netLbl() is for isolated labels.
 async function netLblMid(net, x, y, wireObj) {
   const lx = snap5(x), ly = snap5(y);
   await eda.sch_PrimitiveAttribute.createNetLabel(lx, ly, net);
@@ -413,7 +429,7 @@ async function portDown(net, dir, pin, dropY, goRight = false, stubLen = 20) {
   else trackPt(tx, sy, portW, 4, 10, 10);
 }
 
-async function netLblDown(net, pin, dropY, goRight = false, stubLen = 30) {
+async function netLblDown(net, pin, dropY, goRight = false, stubLen = NET_LABEL_TARGET_CLEARANCE) {
   const sy = snap5(pin.y - dropY);
   await wire([pin.x, pin.y, pin.x, sy]);
   await netLbl(net, { x: pin.x, y: sy }, goRight ? stubLen : -stubLen);

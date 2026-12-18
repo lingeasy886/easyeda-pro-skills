@@ -49,7 +49,7 @@ The `replaceTitleBlockLogo()` helper natively replaces EasyEDA Pro's built-in ti
 
 | Skill | Status | Highlights / 核心能力 |
 | :--- | :---: | :--- |
-| [`jlceda-pro-schematic`](./skills/jlceda-pro-schematic/SKILL.md) | ✅ Ready | 7-stage schematic design workflow · engineering and visual checks · multi-sheet Index & Block Diagram helpers · real-time LCSC SMT stock audit · native `replaceTitleBlockLogo()` & auto-aspect `placeLogo()` · DRC/netlist/geometry/PNG checks · independent reviewer subagent |
+| [`jlceda-pro-schematic`](./skills/jlceda-pro-schematic/SKILL.md) | ✅ Ready | 8-stage schematic design workflow with visually confirmed change intent (interactive HTML/SVG or image) and execution approval · minimum-change drawing revisions · engineering and visual checks · multi-sheet Index & Block Diagram helpers · real-time LCSC SMT stock audit · native `replaceTitleBlockLogo()` & auto-aspect `placeLogo()` · DRC/netlist/geometry/PNG checks · independent reviewer subagent |
 | [`jlceda-pro-pcb`](./skills/jlceda-pro-pcb/SKILL.md) | 🧪 Preview | Drawing-first board outline and mounting · official footprints · layout, routing, pours and silkscreen · DRC, ratlines and Protel2 / flying-probe comparison |
 | `easyeda-pro-bom-dfm` | 🚧 Planned | LCSC Basic-part substitution, SMT feeder-change cost optimization, one-click BOM / CPL / Gerber verification & release packaging |
 
@@ -73,8 +73,9 @@ easyeda-pro-skills/
 │           └── titleblock_logo_zoom.png
 └── skills/
     ├── jlceda-pro-schematic/
-    │   ├── SKILL.md                             # Connection and 7-stage schematic workflow
+    │   ├── SKILL.md                             # Connection and 8-stage schematic workflow
     │   ├── references/
+    │   │   ├── change_preview_and_confirmation.md # Image-based target preview and execution approval gate
     │   │   ├── rules_and_aesthetics.md          # Engineering, visual rules and delivery checklist
     │   │   ├── independent_review.md            # Read-only reviewer brief and verdict criteria
     │   │   └── jlceda_pro_api_pitfalls.md       # Empirically verified EasyEDA Pro CLI/API pitfalls & enums
@@ -86,6 +87,12 @@ easyeda-pro-skills/
         ├── SKILL.md                             # General PCB layout and review workflow
         ├── references/
         │   ├── pcb_standards_and_rules.md       # Source references, mechanics, fabrication and electrical constraints
+        │   ├── design_rules_workflow.md         # Full-net rule design, fab baseline, impedance calculation, confirmation and delta changes
+        │   ├── impedance_calculation.md         # Signal classification, target-impedance sources, candidates and post-route checks
+        │   ├── impedance_sources.md             # Standard/version register and applicability for interface impedance targets
+        │   ├── high_speed_layout_practices.md   # Guard traces, return vias, differential symmetry, stubs and RF layout options
+        │   ├── functional_layout.md             # Functional clustering, routing channels, critical-path placement and layer direction
+        │   ├── jlc_fabrication_reference.md     # Offline JLCPCB stackup/fabrication snapshot, calculator inputs and official URLs
         │   ├── low_leakage.md                   # Optional high-impedance design notes
         │   ├── pcb_aesthetics_and_layout.md     # Alignment and assembly legends
         │   └── jlceda_pro_pcb_api_pitfalls.md   # Verified CLI conventions and failure modes
