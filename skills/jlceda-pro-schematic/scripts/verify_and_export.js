@@ -1,14 +1,21 @@
 /**
  * Project-Agnostic JLCEDA Pro Schematic Verification & Official Export Script
  *
- * Dynamically discovers all schematic pages in the active project, saves them,
+ * Discovers all pages of the active schematic, saves them,
  * audits box geometry + orthogonal body crossings + tight parallel wires,
  * runs full DRC, exports Protel2 netlist + BOM rows + official vector PNG ZIP,
  * and leaves Sheet 1 focused and zoomed-to-fit.
  */
 
-const rawPages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
-const pages = (rawPages || []).map((p) => ({
+// Page discovery spans the project, but DRC, Protel2 and PNG use the active schematic.
+const rawPages = (await eda.dmt_Schematic.getAllSchematicPagesInfo()) || [];
+const active = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+const currentPage = rawPages.find((p) => p.uuid === active?.uuid);
+if (!currentPage || (rawPages.length > 1 && rawPages.some((p) => !p.parentSchematicUuid))) {
+  throw new Error('Open a schematic page with an identifiable parent before verifying.');
+}
+const schematicUuid = currentPage.parentSchematicUuid;
+const pages = rawPages.filter((p) => p.parentSchematicUuid === schematicUuid).map((p) => ({
   uuid: p.uuid,
   name: p.name || p.title || p.uuid,
 }));
@@ -23,6 +30,9 @@ for (const p of pages) {
     try { await eda.dmt_EditorControl.waitForDocumentReady(tabId); } catch (e) {}
   }
   await new Promise((r) => setTimeout(r, 400));
+  if ((await eda.dmt_SelectControl.getCurrentDocumentInfo())?.uuid !== p.uuid) {
+    throw new Error(`Could not activate schematic page: ${p.name}`);
+  }
   await eda.sch_Document.save();
   try {
     if (tabId) await eda.dmt_EditorControl.zoomToAllPrimitives(tabId);
@@ -288,6 +298,7 @@ for (const p of pages) {
     : [];
 
   pageStats.push({
+    uuid: p.uuid,
     name: p.name,
     parts: parts.length,
     totalComps: comps.length,
@@ -303,6 +314,9 @@ for (const p of pages) {
   });
 }
 
+if ((await eda.dmt_SelectControl.getCurrentDocumentInfo())?.uuid !== pages[pages.length - 1].uuid) {
+  throw new Error('Active sheet changed during verification. Repeat this export.');
+}
 let drc = null;
 try { drc = await eda.sch_Drc.check(true, false, true); }
 catch (e) { drc = [{ type: 'error', rule: 'DRC_CALL_FAIL', message: String(e) }]; }
@@ -338,4 +352,4 @@ if (pages.length) {
   }
 }
 
-return { pageStats, drc, netlist, bomCount: bomRows.length, bomRows, pngZipName, pngZipBase64 };
+return { schematicUuid, pageStats, drc, netlist, bomCount: bomRows.length, bomRows, pngZipName, pngZipBase64 };

@@ -115,7 +115,7 @@
 
 ---
 
-## Part 3: 14-Item Delivery Quality Gate
+## Part 3: Delivery Quality Gate
 
 - [ ] Component count matches BOM exactly (no double placement, no missing parts); sequential standard designators.
 - [ ] 100% official LCSC `C` codes with verified `stockNumber > 0`; Basic Parts & 0402 prioritized.
@@ -131,4 +131,5 @@
 - [ ] Coaxial straight-line alignment (zero avoidable Z-jogs), flattened main trunks (no U-shaped dips to shunt devices), direct pin-to-flag docking wherever clearance permits (remove redundant short intermediate wires), tight series passives, visual multi-cap alignment, sideways ground flags, straight-through 3-pin clamps.
 - [ ] PCB Layout DFX notes embedded in critical blocks; test points / debug headers present.
 - [ ] 30%–40% balanced whitespace, multi-channel symmetry, horizontal typography, unified units, cross-sheet visual consistency.
-- [ ] Temporary JSON/crop files cleaned; active project saved with Sheet 1 zoomed to fit; user's JLCEDA Pro window left open.
+- [ ] A separate read-only subagent completed the [independent review](independent_review.md) on the final revision, with `PASS`, no unresolved blockers or major issues, and no missing required evidence. Any later design change invalidates that verdict.
+- [ ] Review report and evidence retained; disposable intermediates cleaned; design work saved with Sheet 1 zoomed to fit; user's JLCEDA Pro window left open.

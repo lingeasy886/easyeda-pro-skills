@@ -3,7 +3,7 @@
 JLCEDA Pro Schematic Automated Quality Gate Auditor & Exporter.
 
 Consumes the JSON output produced by `LCEDA-Pro invoke --code-file verify_and_export.js`,
-unpacks official vector PNGs and Protel2 netlist, and enforces all automated Quality Gates:
+unpacks official PNGs and Protel2 netlist, and enforces automated checks before independent review:
   - DRC == 0 errors & 0 warnings
   - Single-pin nets == 0
   - Module box overlaps == 0
@@ -77,13 +77,33 @@ def main() -> int:
         return 1
 
     v = raw["value"]
+    pages = v.get("pageStats")
+    if not isinstance(pages, list) or not pages:
+        print("FAIL: Missing schematic page statistics", file=sys.stderr)
+        return 1
+    if not isinstance(v.get("drc"), list):
+        print("FAIL: Missing or invalid DRC results", file=sys.stderr)
+        return 1
+    if not isinstance(v.get("bomRows"), list):
+        print("FAIL: Missing BOM rows", file=sys.stderr)
+        return 1
     os.makedirs(args.out_dir, exist_ok=True)
+    review_path = os.path.join(args.out_dir, "review-input.json")
+    if os.path.exists(review_path):
+        print("FAIL: This directory already contains a review snapshot. Use a fresh --out-dir.", file=sys.stderr)
+        return 1
     failures: list[str] = []
 
     print("=== 1. PAGES, BOXES & GEOMETRY ===")
     total_parts = 0
-    for ps in v.get("pageStats", []):
-        total_parts += ps.get("parts", 0)
+    geometry_fields = ("boxes", "compOverlaps", "labelBodyHits", "orthBodyHits",
+                       "flagInterference", "microJogs", "centerNetLabels", "tightParallel")
+    for ps in pages:
+        total_parts += ps["parts"]
+        missing = [k for k in geometry_fields if not isinstance(ps.get(k), list)]
+        if missing:
+            failures.append(f"{ps['name']}: missing or invalid geometry checks: {missing}")
+            continue
         overlaps = find_box_overlaps(ps.get("boxes", []))
         comp_overlaps = ps.get("compOverlaps", [])
         label_hits = ps.get("labelBodyHits", [])
@@ -116,9 +136,11 @@ def main() -> int:
         if tight_par:
             failures.append(f"{ps['name']}: {len(tight_par)} tight parallel wires: {tight_par[:5]}")
     print(f"  TOTAL PARTS: {total_parts} (BOM rows: {v.get('bomCount', 0)})")
+    if total_parts != len(v["bomRows"]) or v.get("bomCount") != total_parts:
+        failures.append("Page part counts and exported BOM rows disagree")
 
     print("\n=== 2. DRC ===")
-    drc = v.get("drc") or []
+    drc = v["drc"]
     print(f"  DRC items: {len(drc)}")
     if drc:
         failures.append(f"DRC non-zero ({len(drc)} items)")
@@ -126,11 +148,13 @@ def main() -> int:
             print(f"    {item}")
 
     print("\n=== 3. PROTEL2 NETLIST ===")
-    netlist = v.get("netlist", "")
+    netlist = v.get("netlist") or ""
     net_path = os.path.join(args.out_dir, args.net_name)
     with open(net_path, "w", encoding="utf-8") as nf:
         nf.write(netlist)
     nets = parse_protel2_nets(netlist)
+    if netlist.lstrip().startswith("ERR:") or (total_parts and not nets):
+        failures.append("Missing or unparseable Protel2 connectivity for circuit pages")
     single_pins = {k: p for k, p in nets.items() if len(p) < 2}
     print(f"  Saved {net_path} | Total nets: {len(nets)} | Single-pin nets: {len(single_pins)}")
     if single_pins:
@@ -145,7 +169,8 @@ def main() -> int:
             failures.append(f"Missing/unconnected key nets: {missing}")
 
     print("\n=== 4. OFFICIAL VECTOR PNG EXPORT ===")
-    b64 = v.get("pngZipBase64", "")
+    png_names = []
+    b64 = v.get("pngZipBase64") or ""
     if not b64 or b64.startswith("ERR:"):
         failures.append(f"Official PNG export failed: {b64[:120]}")
     else:
@@ -157,16 +182,25 @@ def main() -> int:
             out_path = os.path.join(args.out_dir, base)
             with open(out_path, "wb") as outf:
                 outf.write(raw_bytes)
+            png_names.append(base)
             print(f"  Saved {out_path} ({len(raw_bytes)} bytes)")
         else:
             with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-                for name in zf.namelist():
-                    data = zf.read(name)
-                    base = os.path.basename(name)
+                for entry in zf.infolist():
+                    base = os.path.basename(entry.filename)
+                    if entry.is_dir() or not base.lower().endswith(".png"):
+                        continue
+                    data = zf.read(entry)
+                    if not data.startswith(b"\x89PNG\r\n\x1a\n") or base in png_names:
+                        failures.append(f"Invalid or duplicate PNG: {base}")
+                        continue
+                    png_names.append(base)
                     out_path = os.path.join(args.out_dir, base)
                     with open(out_path, "wb") as outf:
                         outf.write(data)
                     print(f"  Saved {out_path} ({len(data)} bytes)")
+    if len(png_names) != len(pages):
+        failures.append(f"Expected {len(pages)} sheet PNGs, exported {len(png_names)}; verify each schematic separately")
 
     if args.check_lcsc:
         print("\n=== 5. LIVE LCSC SMT STOCK CHECK ===")
@@ -181,13 +215,17 @@ def main() -> int:
             for item in stock_issues:
                 print(f"    {item}")
 
-    print("\n=== QUALITY GATE SUMMARY ===")
+    print("\n=== AUTOMATED CHECKS ONLY ===")
     if failures:
         print("FAILED:")
         for f in failures:
             print(f"  - {f}")
         return 1
-    print("PASSED ALL QUALITY GATES (0 DRC, 0 single-pin nets, 0 box overlaps, 0 comp/flag/label overlaps, 0 body hits, 0 flag interference, 0 micro-jogs, 0 center NetLabels, 0 tight parallels)!")
+    evidence = {k: v[k] for k in ("schematicUuid", "pageStats", "drc", "bomCount", "bomRows", "pngZipName") if k in v}
+    evidence.update(netlist=args.net_name, pngs=png_names, stockChecked=args.check_lcsc)
+    with open(review_path, "w", encoding="utf-8") as f:
+        json.dump(evidence, f, ensure_ascii=False, indent=2)
+    print("Automated checks passed. Visual inspection and independent review still required.")
     return 0
 
 

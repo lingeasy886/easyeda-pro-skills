@@ -1,0 +1,114 @@
+"""Compare JLCEDA Protel2, verify_pcb.js, and optional flying-probe pin sets."""
+import argparse
+import json
+from collections import defaultdict
+from pathlib import Path
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def assign(table, key, value):
+    require(key and value and table.setdefault(key, value) == value,
+            f"Missing or conflicting assignment: {key!r} -> {value!r}")
+
+
+def schematic(path):
+    """Read the JLCEDA Protel2 export, keeping hyphens in reference names."""
+    rows = iter(path.read_text(encoding='utf-8-sig').splitlines())
+    require(next(rows, '').strip() == 'PROTEL NETLIST 2.0', 'Expected JLCEDA Protel2')
+    footprints, pins = {}, {}
+    for line in rows:
+        if line.strip() == '[':
+            block = []
+            for row in rows:
+                if row.strip() == ']':
+                    break
+                block.append(row.strip())
+            else:
+                raise ValueError('Incomplete component block')
+            require(block[:1] == ['DESIGNATOR'] and block[2:3] == ['FOOTPRINT'] and len(block) >= 4,
+                    'Unsupported Protel2 component header')
+            require(block[1] not in footprints, f'Duplicate component: {block[1]}')
+            assign(footprints, block[1], block[3])
+        elif line.strip() == '(':
+            net = next(rows, '').strip()
+            for row in rows:
+                if row.strip() == ')':
+                    break
+                if not row.strip():
+                    continue
+                terminal = row.split()[0]
+                matches = [ref for ref in footprints if terminal.startswith(ref + '-')]
+                require(len(matches) == 1, f'Unknown or ambiguous pin: {terminal}')
+                ref = matches[0]
+                assign(pins, (ref, terminal[len(ref)+1:]), net)
+            else:
+                raise ValueError('Incomplete net block')
+    require(footprints and pins, 'No connected design found')
+    return footprints, pins
+
+
+def compare(expected, actual, subject):
+    differences = sorted((key, expected.get(key), actual.get(key))
+                         for key in expected.keys() | actual.keys() if expected.get(key) != actual.get(key))
+    require(not differences, f'{subject}: {len(differences)} differences (key, expected, read): {differences[:12]}')
+
+
+def groups(pins):
+    nets = defaultdict(set)
+    for pin, net in pins.items():
+        nets[net].add(pin)
+    return {frozenset(members): name for name, members in nets.items()}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('netlist', type=Path)
+    parser.add_argument('audit', type=Path)
+    parser.add_argument('--probe', type=Path, help='FlyingProbeTesting.json from this PCB')
+    parser.add_argument('--extra-pad', action='append', default=[], metavar='PIN_NAME=NET',
+                        help='Expected standalone pad in the probe file; repeat as needed')
+    args = parser.parse_args()
+    fp, pins = schematic(args.netlist)
+    data = json.loads(args.audit.read_text(encoding='utf-8-sig'))
+    if 'ok' in data:
+        require(data['ok'] is True, 'CLI invoke failed')
+        data = data['value']
+    actual_fp, actual = {}, {}
+    for c in data['components']:
+        ref = c['ref']
+        require(ref not in actual_fp, f'Duplicate component: {ref}')
+        assign(actual_fp, ref, c['footprint'])
+        for pad in c['pads']:
+            if pad['net']:
+                assign(actual, (ref, str(pad['number'])), pad['net'])
+    compare(fp, actual_fp, 'Footprints')
+    compare(pins, actual, 'Connected terminals')
+    require(not args.extra_pad or args.probe, '--extra-pad requires --probe')
+    if args.probe:
+        rows = json.loads(args.probe.read_text(encoding='utf-8-sig'))['pins']
+        expected = {f'{ref}_{num}': net for (ref, num), net in pins.items()}
+        require(len(expected) == len(pins), 'Ambiguous probe names')
+        for assignment in args.extra_pad:
+            name, _, net = assignment.partition('=')
+            require(name not in expected, f'Duplicate extra pad: {name}')
+            assign(expected, name, net)
+        probe = {}
+        for row in rows['rows']:
+            fields = dict(zip(rows['fields'], row))
+            if fields['NET_NAME']:
+                assign(probe, fields['PIN_NAME'], fields['NET_NAME'])
+        lhs, rhs = groups(expected), groups(probe)
+        require(lhs.keys() == rhs.keys(), 'Probe connectivity differs: check missing/extra terminals or split/merged nets')
+        print('Probe aliases:', {rhs[k]: name for k, name in lhs.items() if rhs[k] != name})
+    print(f'Matched {len(fp)} footprints, {len(pins)} connected terminals, {len(groups(pins))} nets.')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, KeyError, OSError, TypeError) as exc:
+        raise SystemExit(f'Comparison failed: {exc}') from exc

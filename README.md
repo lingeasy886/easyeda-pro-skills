@@ -49,8 +49,8 @@ The `replaceTitleBlockLogo()` helper natively replaces EasyEDA Pro's built-in ti
 
 | Skill | Status | Highlights / 核心能力 |
 | :--- | :---: | :--- |
-| [`jlceda-pro-schematic`](./skills/jlceda-pro-schematic/SKILL.md) | ✅ Ready | 6-stage closed-loop schematic build & polish SOP · 15 engineering rules + 8 visual aesthetics rules + 14-item quality gate · multi-sheet Index & Block Diagram helpers · real-time LCSC SMT stock audit · native `replaceTitleBlockLogo()` & auto-aspect `placeLogo()` · cross-project DRC/netlist/geometry/PNG automated verifier |
-| `easyeda-pro-pcb` | 🚧 Planned | Modular pre-placement, power/ground plane partitioning & star-ground routing, differential-pair length/impedance checks, silkscreen cleanup & JLCPCB DFM/SMT auditing |
+| [`jlceda-pro-schematic`](./skills/jlceda-pro-schematic/SKILL.md) | ✅ Ready | 7-stage schematic design workflow · engineering and visual checks · multi-sheet Index & Block Diagram helpers · real-time LCSC SMT stock audit · native `replaceTitleBlockLogo()` & auto-aspect `placeLogo()` · DRC/netlist/geometry/PNG checks · independent reviewer subagent |
+| [`jlceda-pro-pcb`](./skills/jlceda-pro-pcb/SKILL.md) | 🧪 Preview | Drawing-first board outline and mounting · official footprints · layout, routing, pours and silkscreen · DRC, ratlines and Protel2 / flying-probe comparison |
 | `easyeda-pro-bom-dfm` | 🚧 Planned | LCSC Basic-part substitution, SMT feeder-change cost optimization, one-click BOM / CPL / Gerber verification & release packaging |
 
 ---
@@ -72,15 +72,27 @@ easyeda-pro-skills/
 │           ├── 03_MCU_USB_RS485.png
 │           └── titleblock_logo_zoom.png
 └── skills/
-    └── jlceda-pro-schematic/
-        ├── SKILL.md                             # Main skill specification & 6-stage closed-loop SOP
+    ├── jlceda-pro-schematic/
+    │   ├── SKILL.md                             # Connection and 7-stage schematic workflow
+    │   ├── references/
+    │   │   ├── rules_and_aesthetics.md          # Engineering, visual rules and delivery checklist
+    │   │   ├── independent_review.md            # Read-only reviewer brief and verdict criteria
+    │   │   └── jlceda_pro_api_pitfalls.md       # Empirically verified EasyEDA Pro CLI/API pitfalls & enums
+    │   └── scripts/
+    │       ├── jlceda_common_helpers.js         # Reusable schematic builder helpers (bypassCap, gndSide, netLbl, markNoConnect, drawTable, drawBlockNode, placeLogo, replaceTitleBlockLogo)
+    │       ├── verify_and_export.js             # Project-agnostic DRC, netlist, BOM, geometry scan & official PNG ZIP exporter
+    │       └── audit_schematic.py               # Automated Quality Gate auditor (DRC / netlist / body-cross / parallel / LCSC stock)
+    └── jlceda-pro-pcb/
+        ├── SKILL.md                             # General PCB layout and review workflow
         ├── references/
-        │   ├── rules_and_aesthetics.md          # 15 engineering rules + 8 aesthetics rules + 14-item quality gate
-        │   └── jlceda_pro_api_pitfalls.md       # Empirically verified EasyEDA Pro CLI/API pitfalls & enums
+        │   ├── pcb_standards_and_rules.md       # Source references, mechanics, fabrication and electrical constraints
+        │   ├── low_leakage.md                   # Optional high-impedance design notes
+        │   ├── pcb_aesthetics_and_layout.md     # Alignment and assembly legends
+        │   └── jlceda_pro_pcb_api_pitfalls.md   # Verified CLI conventions and failure modes
         └── scripts/
-            ├── jlceda_common_helpers.js         # Reusable schematic builder helpers (bypassCap, gndSide, netLbl, markNoConnect, drawTable, drawBlockNode, placeLogo, replaceTitleBlockLogo)
-            ├── verify_and_export.js             # Project-agnostic DRC, netlist, BOM, geometry scan & official PNG ZIP exporter
-            └── audit_schematic.py               # Automated Quality Gate auditor (DRC / netlist / body-cross / parallel / LCSC stock)
+            ├── jlceda_pcb_helpers.js            # Millimeter layout helpers and command groups
+            ├── verify_pcb.js                    # Active PCB DRC, ratlines, component pads and DFM availability
+            └── compare_pcb_nets.py              # Protel2, PCB and optional flying-probe comparison
 ```
 
 ---
@@ -106,7 +118,7 @@ chmod +x install.sh
 
 ```bash
 mkdir -p /path/to/your-hardware-project/.agents/skills
-cp -R skills/jlceda-pro-schematic /path/to/your-hardware-project/.agents/skills/
+cp -R skills/jlceda-pro-schematic skills/jlceda-pro-pcb /path/to/your-hardware-project/.agents/skills/
 ```
 
 ---
@@ -120,8 +132,23 @@ Once installed, simply instruct your AI coding agent while your EasyEDA Pro proj
 - *"Design a precision buck + LDO power stage in my open EasyEDA Pro schematic using 100% LCSC Basic 0402 in-stock parts, grid-aligned module boxes, and verify 0 Error / 0 Warning DRC."*
 - *"在当前打开的嘉立创 EDA 工程中按规范精修原理图：消除导线穿器件本体、补全未使用引脚非连接标识、对齐分区框与网络标签，并导出官方高清 PNG 做全量门禁校验。"*
 - *"将我们团队的透明 LOGO（`eda/assets/logo.png`）原生替换进当前工程的标题栏图框，不要遮盖叠加也不要拉伸变形。"*
+- *"在嘉立创 EDA 专业版中布局当前 PCB。先查工程内的结构图，保留立创官方封装，按信号和回流路径安排接口，并核对制造层。"*
 
-### 2. Run the Built-In Automated Verification & Quality Gate
+### 2. Verify the active PCB / 核对当前 PCB
+
+Activate the intended PCB and rebuild any stale pours first. The checker reports the current state without importing, saving or changing the layout. Check `value.electricalChecksPassed` separately from the topology comparison.
+
+```bash
+env -u ELECTRON_RUN_AS_NODE "/Applications/嘉立创EDA(专业版).app/Contents/MacOS/LCEDA-Pro" invoke \
+  --session <LIVE_SESSION_ID> --code-file skills/jlceda-pro-pcb/scripts/verify_pcb.js > /tmp/pcb-audit.json
+python3 skills/jlceda-pro-pcb/scripts/compare_pcb_nets.py board.net /tmp/pcb-audit.json
+```
+
+Use the JLCEDA Protel2 netlist from the same revision. For optional Gerber probe comparison, see the [PCB workflow](./skills/jlceda-pro-pcb/SKILL.md).
+
+### 3. Run the Schematic Verification & Quality Gate
+
+Open a page of the target schematic first. Repeat for each schematic in scope, using a fresh output directory each time.
 
 ```bash
 # 1. Run full DRC + Protel2 netlist + BOM + geometry scan + official vector PNG export (macOS example)
@@ -129,20 +156,23 @@ env -u ELECTRON_RUN_AS_NODE "/Applications/嘉立创EDA(专业版).app/Contents/
   --session <LIVE_SESSION_ID> \
   --code-file skills/jlceda-pro-schematic/scripts/verify_and_export.js > /tmp/verify.json
 
-# 2. Unpack official PNGs / netlist and enforce all Quality Gates (add --check-lcsc to verify live SMT stock)
+# 2. Unpack official PNGs / netlist and prepare review evidence (omit --check-lcsc to skip live stock)
 python3 skills/jlceda-pro-schematic/scripts/audit_schematic.py /tmp/verify.json \
-  --out-dir ./eda/exports --check-lcsc
+  --out-dir ./eda/exports/<revision>/<schematic> --check-lcsc
 ```
+
+The commands run automated checks only. After visual inspection the design agent launches a separate, read-only [schematic reviewer](./skills/jlceda-pro-schematic/references/independent_review.md) with the requirements, `review-input.json`, netlists, BOM and official images. Only a `PASS` on the final revision completes review. Missing evidence or an unavailable reviewer leaves it incomplete.
 
 ---
 
 ## ✅ Built-In Automated Quality Gate / 自动化质量门禁
 
-`audit_schematic.py` fails fast if **any** gate is violated:
+`audit_schematic.py` returns a non-zero exit status if a check fails:
 
 | Gate | Requirement |
 | :--- | :--- |
 | Official DRC (`eda.sch_Drc.check`) | `0` Errors, `0` Warnings |
+| Review evidence | Page statistics, BOM counts and exported PNG count agree; DRC and circuit netlist are available |
 | Protel2 Netlist Integrity | `0` single-pin nets |
 | Module Box Layout | `0` overlapping boxes |
 | Component & Flag Clearance | `0` overlapping component/flag bodies (incl. inside multi-pin ICs) |
@@ -159,7 +189,7 @@ python3 skills/jlceda-pro-schematic/scripts/audit_schematic.py /tmp/verify.json 
 
 Issues and Pull Requests are very welcome! Areas we are actively expanding:
 - Windows / Linux CLI wrapper paths & EasyEDA Pro V4/V5 API compatibility notes;
-- Building `easyeda-pro-pcb` (PCB placement, routing, copper pours, teardrops, silkscreen & DFM checks);
+- Extending `jlceda-pro-pcb` to additional board types, fab processes and export formats;
 - Reusable circuit block templates (USB-C PD, RS485, CAN, precision analog front-ends, MCU minimum systems).
 
 ---

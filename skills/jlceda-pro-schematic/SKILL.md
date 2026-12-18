@@ -13,7 +13,7 @@ metadata:
 
 # JLCEDA Pro Schematic Engineering & Polishing Skill
 
-Follow this 6-stage closed-loop SOP to build or polish schematics in **JLCEDA Pro (嘉立创 EDA 专业版)** to engineering-grade electrical and visual standards (**0 Error / 0 Warning DRC**, **0 single-pin nets**, **0 component/flag/label overlaps**, **0 body crossings**, **0 micro-jogs**, **0 center-anchored NetLabels**, **0 box overlaps**, **100% official LCSC SMT in-stock parts**).
+Follow Stages 1–7 after connection to build or polish schematics in **JLCEDA Pro (嘉立创 EDA 专业版)**. Design completion requires automated checks, visual inspection and an independent schematic review. For a review-only request, report findings without changing the design.
 
 ## Hard Non-Negotiable Principles
 
@@ -33,7 +33,7 @@ Follow this 6-stage closed-loop SOP to build or polish schematics in **JLCEDA Pr
 
 ---
 
-## 6-Stage Closed-Loop Workflow
+## Connection & 7-Stage Closed-Loop Workflow
 
 ### Stage 0 — Connect to Live JLCEDA Pro CLI
 Always unset `ELECTRON_RUN_AS_NODE` on macOS (otherwise `LCEDA-Pro` drops into plain Node.js help):
@@ -46,6 +46,7 @@ env -u ELECTRON_RUN_AS_NODE "/Applications/嘉立创EDA(专业版).app/Contents/
 
 - Use `--code-file` (not `--file`).
 - Keep each `invoke` under ~45s (60s timeout): run **one schematic page per script** (`build_s1.js`, `build_s2.js`, ...), followed by `verify_and_export.js`.
+- Record the intended boards, sheets and requirements. Before editing an existing circuit, capture its Protel2 netlist per schematic and the permitted connectivity changes for independent comparison.
 
 ### Stage 1 — Official Part Selection & Real-Time LCSC SMT Stock Lock
 1. Search official devices in JLCEDA Pro library (`libraryType: '3'`), record real `{ uuid, libraryUuid, lcsc }` in `eda/catalog.json`.
@@ -96,7 +97,7 @@ Apply the full rulebook in [references/rules_and_aesthetics.md](./references/rul
 - **Add concise PCB DFX notes** (impedance, trace width, Kelvin sense, star ground) in default color (`null`).
 
 ### Stage 5 — Automated Verification & Official Export
-Run the project-agnostic exporter and auditor included in this skill:
+Activate a page of each in-scope schematic in turn. Run the following once per schematic, in a fresh output directory per revision and schematic. The exporter saves pages; for read-only reviews use supplied snapshots or collect evidence without saving. Reconcile the expected sheet list against the export; the active schematic does not cover other boards.
 
 ```bash
 # 1. Run DRC + netlist + BOM + geometry scan + official PNG ZIP export
@@ -104,11 +105,11 @@ env -u ELECTRON_RUN_AS_NODE "/Applications/嘉立创EDA(专业版).app/Contents/
   --session <SESSION_ID> \
   --code-file <SKILL_DIR>/scripts/verify_and_export.js > /tmp/jlceda_verify.json
 
-# 2. Unpack official PNGs + netlist and enforce all Quality Gates
-python3 <SKILL_DIR>/scripts/audit_schematic.py /tmp/jlceda_verify.json --out-dir ./eda/exports
+# 2. Unpack PNGs + netlist and produce review-input.json on automated success
+python3 <SKILL_DIR>/scripts/audit_schematic.py /tmp/jlceda_verify.json --out-dir ./eda/exports/<revision>/<schematic>
 ```
 
-The auditor fails immediately if **any** of the following is non-zero:
+Stop on a failed command, incomplete evidence, or any non-zero result below. The script does not grant design approval.
 - `DRC errors or warnings > 0`
 - `Single-pin nets > 0`
 - `Module box overlaps > 0`
@@ -123,13 +124,20 @@ The auditor fails immediately if **any** of the following is non-zero:
 ### Stage 6 — Visual Inspection & Iterative Polish
 1. Open every freshly unpacked full-res PNG in `eda/exports/` and inspect dense blocks with zoomed crops.
 2. Check for silkscreen collisions, misaligned labels, stray stubs, or box crowding.
-3. Fix only affected sheet(s), re-run Stage 5, re-inspect, delete temporary JSONs, focus Sheet 1 (`zoomToAllPrimitives()`), and `save()`.
+3. Fix affected sheets within scope, save, repeat Stage 5 and re-inspect. Retain the final evidence for Stage 7.
+
+### Stage 7 — Independent schematic sign-off
+
+1. **Before declaring a new or revised design complete, launch one fresh, independent subagent** using the host's delegation tool. Choose a reviewer who did not design or edit the circuit. Use a clean context where supported. Send the [professional checker brief](./references/independent_review.md), requirements, expected scope, approved changes, baseline (for edits), relevant datasheets and the final per-schematic `review-input.json`, `.net`, official PNGs and audit logs. Include interface mates across boards. Do not give the reviewer the designer's conclusions. Wait for its report. A checker receiving this assignment follows the brief only and never delegates.
+2. Keep the checker read-only. Save the returned report with the reviewed snapshot as `independent-review.md`. Report automated results and the independent verdict separately, including coverage, findings and unresolved items. If delegation is unavailable, declined or fails, mark **independent review incomplete**; self-review is not a substitute.
+3. Only `PASS` on the exact final revision closes the review. On `REWORK`, correct confirmed issues within the authorized scope; on `INCOMPLETE`, collect missing evidence. After design changes rerun Stages 5–7 with fresh exports, prior issue IDs and the original baseline. Stop and report unresolved items if evidence, authorization or a design decision is missing, or if the same problem persists without progress. Never suppress warnings or silently change electrical intent to pass.
+4. Retain the report and supporting exports. Clean only disposable intermediates, leaving the user's editor open on the first sheet zoomed to fit after design work.
 
 ---
 
 ## Reference Documentation & Helpers
 
-- **Full 15 Engineering Rules + 8 Aesthetics Rules + 14-Item Quality Gate**: [references/rules_and_aesthetics.md](./references/rules_and_aesthetics.md)
+- **Engineering Rules, Aesthetics & Delivery Checklist**: [references/rules_and_aesthetics.md](./references/rules_and_aesthetics.md)
 - **JLCEDA Pro API Pitfalls, Verified Enums & Wipe/Align Recipes**: [references/jlceda_pro_api_pitfalls.md](./references/jlceda_pro_api_pitfalls.md)
 - **Reusable Builder Helper Library**: [scripts/jlceda_common_helpers.js](./scripts/jlceda_common_helpers.js)
 - **Generic Verification & Official Export Script**: [scripts/verify_and_export.js](./scripts/verify_and_export.js)

@@ -1,0 +1,32 @@
+# JLCEDA Pro PCB CLI 实测记录
+
+以下以 macOS 嘉立创 EDA 专业版 4.1.105 为例。先查本机 `LCEDA-Pro doc api <类名> <方法>`；不同版本的枚举、单位和返回结构可能不同。
+
+## 会话与写入
+
+```bash
+env -u ELECTRON_RUN_AS_NODE '/Applications/嘉立创EDA(专业版).app/Contents/MacOS/LCEDA-Pro' session list
+env -u ELECTRON_RUN_AS_NODE '/Applications/嘉立创EDA(专业版).app/Contents/MacOS/LCEDA-Pro' invoke --session <SESSION_ID> --code-file <SCRIPT.js>
+```
+
+- 使用 CLI 返回的会话 ID。`dmt_Project.getCurrentProjectInfo()`、`dmt_Board.getAllBoardsInfo()` 确认工程和 Board 配对。`dmt_SelectControl.getCurrentDocumentInfo()` 复核 `parentProjectUuid`、`uuid`、`documentType`（PCB 为 3）。不要凭窗口标题、序号或上次会话 ID 写板。
+- `openDocument()` 返回 tabId 不保证已激活。检查 `dmt_EditorControl.getSplitScreenTree()`，必要时 `activateDocument(tabId)`、`waitForDocumentReady(tabId)` 再读当前文档。其他窗口已占用时定位持有该文档的会话。串行调用，保留用户窗口，临时检查后恢复先前标签。
+- `importChanges()` 交互模式可能在确认前就返回 true。已确认需要全量同步时，`await eda.pcb_Document.importChanges(schUuid, true)` 会跳过确认并等待；再核对位号、封装、焊盘和网络。不要将强制导入用作重试或审查的默认步骤。
+- `ok:true` 仅说明脚本运行成功。检查写入返回值、重新 get 对象，并确认 `save()` 成功。CLI 超时不代表中止；先读回状态再决定是否补写。`beginCommandGroup` / `commitCommandGroup` / `rollbackCommandGroup` 在此版本可用。提交前抛错可回滚，组内不要等待人工操作。
+- **切勿通过枚举全部图元实现重跑。** `pcb_PrimitivePad.getAllPrimitiveId()` 会包括器件焊盘。删除仅限记录过、已再次核实来源的 ID。`getAll()` 的首参数因类而异；`Polyline.getAll(11)` 不等于按板框层筛选。可无参获取后按 `getState_Layer()` 过滤。
+
+## 几何、单位、图层
+
+- [辅助函数](../scripts/jlceda_pcb_helpers.js) 用 mm；所测图元位置和尺寸用 mil，`mm = mil × 0.0254`，Y 向上。`pcb_Layer.getStackup()` 与 `pcb_Drc.getCurrentRuleConfiguration()` 分别看各自的 `unit`。不要套用到文档源码或 `Poured` 内部路径。
+- `pcb_Primitive.getPrimitivesBBox([id])` 返回含线宽的包络，板外连接器会包含外伸部分。旋转后用 `pcb_PrimitiveComponent.getAllPinsByPrimitiveId(id)` 读回实际 pad、网络和位置；多焊盘同号时保留数组。封装焊盘的 `getState_Hole()` 与独立焊盘读数可能存在比例差，孔径以最终 Excellon 的单位、刀表及坐标交叉确认。
+- `pcb_MathPolygon.createPolygon(['R', xLeft, yTop, width, height, 0, radius])` 在实测路径下正 Y 位于上方，矩形从左上向下延伸；`[x,y,'L',x2,y2,...]` 实测同坐标系。不要看到底层 SVG 注释就统一取反。大批量前用已知尺寸试画、量包络、回滚；成品核对 GKO。圆头槽半径取半槽宽，输入端点为外端，不是圆心。
+- 顶/底铜 1/2，丝印 3/4，阻焊 5/6，锡膏 7/8，装配 9/10，板框 11，多层焊盘 12，文档 13，机械 14。其他层查 `EPCB_LayerId`。闭合外形及非金属化铣槽可用 11 层 `Polyline` 的独立闭环；不要把内槽仅画成装饰线。
+- `pcb_PrimitivePour.create(net,layer,polygon,'solid',false,...)` 禁止保留孤岛；`pcb_PrimitiveRegion` 的规则 `[7]` 仅禁止铺铜，不拦走线。孔边丝印圆不构成禁布。必要时查 `EPCB_PrimitiveRegionRuleType` 和层别。重建后检查真实铜区，孤立的护线和过孔仍可能没有接回目标网络。
+- `pcb_PrimitiveLine.create('',3,...)` 在本版抛出 `primitiveId` 错误；用两点 `pcb_PrimitivePolyline.create` 画丝印线。`pcb_PrimitiveAttribute` 按父器件查 `Designator`，用 `modify` 移位，不叠加静态位号。默认字体的成字高与字号不同。底层 `String` 在本版已随层自动镜像，传 `mirror:false` 时 GBO 从元件面看反字、翻板后正读。先导出验证。
+
+## 检查和输出
+
+- [verify_pcb.js](../scripts/verify_pcb.js) 在活动 PCB 上直接运行。它不导入、不保存、不重铺。修改后先单独执行 `await eda.pcb_PrimitivePour.rebuildAllCopperRegions()`。检查 `drc.state === 'passed'`、`failedItems === 0`、`totalCount === 0` 与空 `violations`。分组数可能与明细数不同；`incomplete`、异常或缺少结果不能算通过。
+- `getRatlines()` 是分页对象 `{items,hasMore,nextCursor,total?}`。先确认计算状态为 `active`。非零只需第一页即可发现；需要完整清单时按 `cursor: nextCursor` 继续至 `hasMore === false`。不要把缺失 `total`、空第一页但仍有下一页或未启用计算当作零。
+- `pcb_Dfm.getDfmAvailability()` 为 `NOT_PRIVATE` 时，不能宣称工厂 DFM 已通过。`getGerberFile()` 默认包可包含 GKO、DRL 和 FlyingProbeTesting.json。通孔在飞针表中可重复，网络名可变成 `NET_n`；先检查重复记录是否一致，再按每个网络包含的 `(位号, 引脚号)` 集合与源网表比较。显式核对额外机械焊盘。
+- `pcb_ManufactureData.get3DFile(name,'obj',['Component Model','Silkscreen','Wire In Signal Layer','Via'],'Parts',false)` 可取装配几何。检查是否缺模型；不能把占位体当实物。`sys_FileManager.getDocumentFile(name,undefined,'epro2')` 可导出当前文档；解包校验内含目标 PCB。CLI 取文件时可对 `await file.arrayBuffer()` 分块转为 Base64，在本地解码，避免打印整个载荷。
