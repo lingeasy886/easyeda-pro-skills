@@ -15,12 +15,20 @@ delegate again. Return the report to the design agent.
    Flag missing, stale, unparseable or mixed-revision evidence. Inspect the
    files yourself; a summary or a screenshot of a pass is insufficient.
 2. **Check confirmation and edit scope.** For a feedback-driven change to an
-   existing schematic, verify that the supplied visual preview was shown to and
-   confirmed by the user as the intended target, and that execution approval
-   was obtained before the final live edit when the schematic was ready.
-   Missing confirmation evidence is `INCOMPLETE`; an unapproved post-preview
-   deviation is a major finding. Compare the final geometry/connectivity with
-   the approved target. Determine whether the task is 改图 (drawing
+   existing schematic, verify that the supplied visual preview (HTML webpage by
+   default, or SVG/image) was presented before live editing and check the
+   confirmation tier:
+   - For **mandatory** changes (electrical/topology/BOM/part-value/safety
+     changes, whole-sheet rebuilds, or ambiguous targets), verify explicit
+     human confirmation; missing confirmation evidence is `INCOMPLETE`, and an
+     unapproved post-preview deviation is a major finding.
+   - For **non-mandatory** connectivity-preserving visual/layout polish or
+     minor EDA platform/silkscreen adjustments, accept either explicit human
+     confirmation OR a properly recorded `AUTO_PROCEED_AFTER_60S` log showing
+     the stated recommendation, 1-minute wait, and unchanged electrical
+     connectivity/BOM. Flag any `AUTO_PROCEED_AFTER_60S` used for a mandatory
+     electrical/destructive change as a major finding.
+   Compare the final geometry/connectivity with the approved/recommended target. Determine whether the task is 改图 (drawing
    revision of the existing design) or an overall schematic design adjustment.
    For 改图, compare before/after evidence per sheet: untouched sheets and
    primitives should remain unchanged, and edits should stay within the
@@ -51,8 +59,25 @@ delegate again. Return the report to the design agent.
    data and design conditions. Cite the relevant table or calculation.
    Distinguish missing evidence from a proven defect; do not infer ratings
    from a symbol, or live stock from a part code.
-6. **Read the drawings.** Inspect each full page and enlarge dense or changed
-   regions. Cross-check index, power tree, labels and notes against actual
+   **Simulation verification is strictly opt-in (default skip without human
+   confirmation).** Check the recorded simulation decision. If simulation was
+   skipped by default (`SKIPPED_UNCONFIRMED`) or the user chose `USER_HANDLED`,
+   `DECLINED` or `DEFERRED`, do not require a simulation run, do not mark it
+   `INCOMPLETE`, and do not record it as a pass. If the user explicitly chose
+   `CONFIRMED`, verify the approved scope, model provenance, netlist/pin
+   parity, testbenches, pass/fail criteria, logs, waveforms and any `UNVERIFIED`
+   items; a confirmed criterion that failed is a `REWORK` finding, while
+   missing required simulation evidence is `INCOMPLETE`. Flag any simulation
+   run performed without explicit human `CONFIRMED` (including any attempt to
+   auto-run simulation after a 1-minute timeout) as a major finding.
+6. **Read the drawings (technical + holistic module-by-module aesthetics).**
+   Inspect each full page AND zoom into **every individual module block**
+   (including dense and changed regions). Beyond collision/rule checks, assess
+   overall aesthetic neatness: whole-sheet module box alignment and whitespace
+   balance, internal component placement order and symmetry within each module,
+   aligned passive rows/columns and power/ground baselines, and visual harmony
+   across channels and sheets (flag severe readability/layout clutter as
+   `major` and minor polish opportunities as `advisory`). Cross-check index, power tree, labels and notes against actual
    connections. Apply the [delivery checklist](rules_and_aesthetics.md#part-3-delivery-quality-gate),
    especially ambiguous junctions, symbol/text collisions, label anchors and
    alignment, redundant stubs, tiny bends, and channel consistency. Verify

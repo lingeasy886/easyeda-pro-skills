@@ -29,15 +29,17 @@ change to an existing drawing, this gate applies before the first edit.
 
 Choose the medium that makes the intent clearest and easiest to review:
 
-- **Interactive HTML webpage (preferred when it helps)** for before/after
-  comparison, clearance explanations, multiple sheets, annotation toggles or
-  navigation between change items. Use inline SVG or other code-native vector
-  geometry; keep it self-contained and viewable without a build step.
-- **SVG (preferred for standalone vector figures)** when one scalable,
-  code-readable diagram is enough. Keep the SVG source editable and derive it
-  from real coordinates/net relationships when geometry matters.
-- **PNG/image** when a raster screenshot or annotated image is clearer or the
-  host cannot present HTML/SVG. It remains valid for confirmation.
+- **Self-contained interactive HTML webpage (default/preferred)** for presenting
+  results, before/after comparisons, clearance explanations, multiple sheets,
+  annotation toggles or navigation between change items. Use inline SVG or other
+  code-native vector geometry; keep it self-contained and viewable without a
+  build step. Use HTML by default unless the user explicitly asks for an image
+  or the host cannot present HTML.
+- **SVG (for standalone vector figures)** when one scalable, code-readable
+  diagram is enough. Keep the SVG source editable and derive it from real
+  coordinates/net relationships when geometry matters.
+- **PNG/image (only when explicitly requested or when HTML/SVG is unavailable)**
+  when the user specifically asks for an image or the host cannot open HTML/SVG.
 
 Present the page/file directly to the user. A text description alone is
 insufficient. For HTML/SVG, retain the source alongside the review evidence
@@ -101,42 +103,76 @@ so the proposed intent is reproducible and code-reviewable.
   visually without inventing detail, mark the uncertain part and ask for the
   missing decision rather than pretending it is confirmed.
 
-## 3. Obtain target confirmation
+## 3. Tiered confirmation policy (Mandatory vs Non-Mandatory 1-minute auto-proceed)
 
-Send the visual preview and a short explanation of the numbered changes. Ask
-the user to confirm that the target is correct or specify what to adjust. Wait for an
-explicit reply. This confirmation is about the destination/meaning of the
-change; it does not yet authorize editing the live schematic.
+Not every intermediate prompt requires blocking indefinitely. Classify every
+confirmation before asking:
 
-If the user requests a different layout, wording, component or scope, regenerate
-the preview and obtain confirmation again. Silence, a thumbs-up on a prior
-message, or an earlier request to "just change it" is not a substitute for
-confirming the rendered target.
+### A. Mandatory human confirmation (NEVER auto-proceed on timeout)
+Wait for an explicit human reply before proceeding whenever the decision involves:
+- **Electrical, functional, topology, BOM, part-value, pinout or safety-boundary changes**;
+- **Destructive / whole-sheet rebuilds** (`wipeAll` / full sheet regeneration) on an existing drawing;
+- **Materially ambiguous user intent** where guessing could produce the wrong circuit;
+- **Simulation verification** (always strict human opt-in; **if not human-confirmed, default to NOT running simulation** — see [simulation_verification.md](./simulation_verification.md)).
 
-## 4. Prompt when the schematic is ready to modify
+For mandatory items, silence or a prior general remark is never a substitute for
+confirmation.
 
-After target confirmation, finish the readiness checks without touching the
-live schematic: relevant official LCSC parts are verified in stock, pin maps
-and polarity are checked, required electrical/design decisions are resolved,
-the affected scope is known, and no missing information blocks a safe edit.
+### B. Non-mandatory confirmation (wait 1 minute → auto-proceed with recommendation)
+Applies when the user has already asked to update/polish the schematic and the
+pending choice is **low-risk, reversible, and preserves electrical connectivity,
+BOM and safety**, with one clear recommended default — for example:
+- Confirming a connectivity-preserving local visual/layout polish preview or
+  proceeding with execution when readiness checks are already complete;
+- Resolving an EDA platform naming constraint (e.g., adding a page-name suffix
+  for JLCEDA Pro's project-wide unique sheet-name requirement);
+- Authorizing minor adjacent silkscreen/value-text/label position nudges found
+  during review that do not touch any component, pin or net;
+- Choosing between minor stylistic layout alternatives when one option is
+  clearly marked `(Recommended)`.
 
-When those conditions are met, explicitly ask the user whether to update the
-schematic immediately, stating the boards/pages and the confirmed changes.
-Wait for an execution decision. A reply such as "确认，立即更新" sent after
-the preview may satisfy both target confirmation and execution approval; an
-approval given before seeing the rendered preview does not.
+**1-minute auto-proceed protocol:**
+1. Present the visual preview (HTML webpage by default) or concise decision
+   summary, clearly stating:
+   - the **recommended default option**;
+   - what remains unchanged (netlist, BOM, untouched pages);
+   - that this is a non-mandatory confirmation and will **proceed automatically
+     after 1 minute (60 seconds)** with the recommended option if no reply is
+     received.
+2. **Wait 1 minute (60s)** for a human response (use the host's non-blocking
+   timer/wakeup mechanism where available; never busy-loop shell `sleep`).
+   - *Host-limitation note*: If the host's interactive question UI blocks
+     indefinitely without timeout support, do not split minor confirmations
+     into multiple back-to-back blocking prompts — consolidate all pending
+     non-mandatory decisions (including target + immediate execution when ready)
+     into **one single concise prompt** with the recommended option first, or
+     use a non-blocking timed notice where supported.
+3. If **no user reply arrives within 1 minute**, begin executing the stated
+   recommended option automatically and record `AUTO_PROCEED_AFTER_60S` (with
+   timestamp, recommended scope and connectivity-unchanged guarantee) in the
+   approval/revision record. Summarize the auto-proceeded choice clearly in the
+   next progress update so the user can override or adjust at any time.
 
-If the user wants to defer the update, leave the schematic untouched, retain
-the preview and current baseline, and report that it is pending. When work
-resumes, re-check the live revision; if the baseline changed or the preview
-is stale, regenerate and reconfirm it before editing.
+## 4. Avoid redundant split prompts when ready to modify
 
-## 5. Execute only the approved target
+Complete read-only readiness checks (stock, pin maps, polarity, scope,
+constraints) **before** presenting the preview whenever possible, so target
+confirmation and execution approval can be confirmed in **one single decision**
+instead of two separate blocking back-to-back prompts.
 
-After target and execution approval, apply only the confirmed changes within
-the approved scope. If implementation reveals a new dependency, safety issue,
-part conflict or materially different geometry, pause and preview that delta
-for confirmation instead of silently expanding the change. After editing,
-run the normal automated checks, visual inspection and independent review;
-send the reviewer the confirmed preview so it can verify that the final
-result matches the approved target.
+Only ask a separate execution-approval prompt if readiness checks could not be
+completed until after target confirmation. If the user asks to defer the update,
+leave the schematic untouched, retain the preview and current baseline, and
+re-check freshness when resuming.
+
+## 5. Execute only the approved (or logged auto-proceeded) target
+
+After explicit approval (or logged `AUTO_PROCEED_AFTER_60S` for a non-mandatory
+item), apply only the confirmed/recommended changes within scope. If
+implementation reveals a new electrical dependency, safety issue, part conflict
+or materially different high-impact geometry, pause and seek **mandatory**
+confirmation for that delta instead of silently expanding the change. After
+editing, run automated checks, the holistic module-by-module aesthetic audit
+(Stage 7) and independent review (Stage 8); send the reviewer the confirmed
+preview and approval/auto-proceed record so it can verify alignment with the
+intended target.

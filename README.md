@@ -92,6 +92,9 @@ easyeda-pro-skills/
         │   ├── impedance_sources.md             # Standard/version register and applicability for interface impedance targets
         │   ├── high_speed_layout_practices.md   # Guard traces, return vias, differential symmetry, stubs and RF layout options
         │   ├── functional_layout.md             # Functional clustering, routing channels, critical-path placement and layer direction
+        │   ├── layout_preview_and_confirmation.md # Visual layout-strategy review gate before placement commits or routing
+        │   ├── simulation_and_si_workflow.md    # Built-in SPICE limits, PCB constraint checks and external post-layout SI workflow
+        │   ├── simulation_tool_installation.md  # Open-source/free tool selection, installation and Gerber-based SI setup
         │   ├── jlc_fabrication_reference.md     # Offline JLCPCB stackup/fabrication snapshot, calculator inputs and official URLs
         │   ├── low_leakage.md                   # Optional high-impedance design notes
         │   ├── pcb_aesthetics_and_layout.md     # Alignment and assembly legends
@@ -99,7 +102,8 @@ easyeda-pro-skills/
         └── scripts/
             ├── jlceda_pcb_helpers.js            # Millimeter layout helpers and command groups
             ├── verify_pcb.js                    # Active PCB DRC, ratlines, component pads and DFM availability
-            └── compare_pcb_nets.py              # Protel2, PCB and optional flying-probe comparison
+            ├── compare_pcb_nets.py              # Protel2, PCB and optional flying-probe comparison
+            └── check_simulation_tools.sh        # Read-only check of local SPICE/openEMS simulation tool prerequisites
 ```
 
 ---

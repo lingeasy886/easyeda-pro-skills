@@ -126,6 +126,22 @@
 7. **Default Theme-Adaptive Colors First (Contrast Law)**: Use JLCEDA Pro's native default color scheme (`color = null`, `textColor = null`, `fillStyle = 'None'`) for all frames, titles, and normal PCB notes so readability stays crisp in both dark canvas and white print modes. Reserve custom highlight colors (amber/red) strictly for explicit Warning/Caution notes.
 8. **Cross-Sheet Style Consistency**: Power bars, ground symbols (`PGND`/`AGND`/`DGND`), `NetPort` styles, No-Connect `×` flags, and common subcircuit patterns must stay 100% uniform across all sheets.
 
+### Post-Drawing Holistic & Module-by-Module Aesthetic Inspection (Mandatory Before Sign-Off)
+
+After completing the drawing and exporting official full-res PNGs (Stage 6), step back from local wire-level fixes and perform a dedicated **whole-sheet + module-by-module aesthetic pass** (for 改图 mode, apply fixes only inside the edited module(s) and immediate neighbors, while verifying visual harmony with adjacent untouched modules):
+
+1. **Whole-Sheet Macro Balance**:
+   - Inspect every full-page PNG at 100% view: verify shared row tops/bottoms, shared column left/right edges, uniform inter-box gutters, clean margin around the title block, and balanced `30%–40%` whitespace (no crowded corner paired with a large dead void).
+   - Check that module titles align at the same top-left inset, bottom PCB notes align cleanly above box bottom borders, and page-to-page visual density feels uniform.
+2. **Module-by-Module Placement & Neatness Sweep**:
+   - Zoom into **each functional module box one by one** and check:
+     - **Visual anchor & flow**: Core IC/stage is cleanly positioned (not jammed against a box border), main signal flows L→R, feedback R→L, power top → ground bottom.
+     - **Row/column rhythm**: Decoupling cap rows, pull-up/pull-down arrays, series resistor strings, and connector pin fan-outs sit on crisp shared X/Y axes with uniform pitch and aligned power/ground baselines.
+     - **Multi-channel symmetry**: Repeated channels (e.g., dual/quad DAC/ADC/relay/filter channels) match in component pitch, wire bend coordinates, label alignment, and annotation placement.
+     - **Silkscreen & label visual tension**: Even with `0` hard BBOX overlaps, eliminate cramped designators/values, near-touching pin names/net labels, awkward long blank wire gaps, or unbalanced component clustering inside a module.
+     - **Power/ground symbol tidiness**: Downward ground flags used wherever unobstructed, sideways flags cleanly aligned with horizontal names at `5u` gap, and output rail flags placed at the downstream end above the final output cap.
+3. **Polish & Re-Export**: Fix concrete aesthetic issues found during the sweep, re-run Stage 6 verification/export, and inspect the updated PNGs before handing off to Stage 8 independent review.
+
 ---
 
 ## Part 3: Delivery Quality Gate
@@ -146,7 +162,9 @@
 - [ ] Branch-free wires directly joining two components use the ~20u basic length; ~40u is reserved for documented alignment/clearance/routing needs, and longer exceptions are justified. Pure series chains with no intermediate labels/taps/test points have adjacent component pins directly mated with zero gap wires (standard resistors on 40u origin pitch), with downstream parts and endpoint leads moved together. Signal label leads stay near rendered text width + ~20u (typically ~45–50u total); power/ground flags dock directly or use compact ≤15u local stubs, with no unexplained 100u+ tails. Multi-channel fan-out bends are mirror-symmetric about the center channel.
 - [ ] PCB Layout DFX notes embedded in critical blocks; test points / debug headers present.
 - [ ] 30%–40% balanced whitespace, multi-channel symmetry, horizontal typography, unified units, cross-sheet visual consistency.
+- [ ] **Post-drawing holistic & module-by-module aesthetic inspection completed**: full-page composition (grid alignment, whitespace balance, cross-sheet harmony) and every individual module block (internal placement neatness, passive row/column alignment, multi-channel symmetry, visual breathing room, crisp typography) visually inspected on official PNGs and polished before sign-off.
 - [ ] Change scope respected: for 改图, unaffected sheets/primitives were not wiped or globally re-laid out, and only the intended area and necessary neighbors changed; for an authorized overall design adjustment, any required broader re-layout is expected and technically justified.
-- [ ] Feedback-driven schematic changes passed the visual confirmation gate: the target was represented with an appropriate visual (preferably interactive HTML/SVG when clearer, or PNG/image) and confirmed by the user; once ready to edit, the user was prompted whether to update immediately and gave execution approval before the live schematic was modified.
+- [ ] Feedback-driven schematic changes passed the visual confirmation gate: the target was represented with an inspectable visual (defaulting to interactive HTML webpage unless an image was explicitly requested), with mandatory items explicitly confirmed by the user and any non-mandatory item either confirmed or logged as `AUTO_PROCEED_AFTER_60S` after a 1-minute wait.
+- [ ] **Simulation verification decision recorded and respected (default skip if unconfirmed)**: the user was notified of the proposed digital-logic and/or analog-signal simulation scope, models, analyses, pass criteria and limits. **Only explicit human `CONFIRMED` items were run**; if not human-confirmed (including unanswered prompts), simulation was skipped by default (`SKIPPED_UNCONFIRMED` — never auto-run after a 1-minute wait). Evidence and `PASS`/`FAIL`/`UNVERIFIED` statuses are retained for confirmed runs, while `USER_HANDLED`/`DECLINED`/`DEFERRED`/`SKIPPED_UNCONFIRMED` are recorded as such and never reported as the designer's own simulation pass.
 - [ ] A separate read-only subagent completed the [independent review](independent_review.md) on the final revision, with `PASS`, no unresolved blockers or major issues, and no missing required evidence. Any later design change invalidates that verdict.
 - [ ] Review report and evidence retained; disposable intermediates cleaned; design work saved with Sheet 1 zoomed to fit; user's JLCEDA Pro window left open.
