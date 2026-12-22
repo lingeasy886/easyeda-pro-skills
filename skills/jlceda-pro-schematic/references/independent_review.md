@@ -1,5 +1,7 @@
 # Independent schematic review
 
+> **When to skip (token-saving fast-path):** Do **not** launch this Stage 8 independent review subagent when a revision ONLY changes visual drawing/connection representation (wire shortening, direct wiring vs NetLabel, symbol flip/regrouping, sheet-size `A4/A3/A2` adjustment) with **zero electrical logic, connectivity, BOM, or polarity change**, and automated Stage 6 DRC (`0`) + geometry (`0`) + mechanical netlist/BOM parity (`exact_partition_match == true`, `named_net_diff == []`, `bom_exact_match == true`) all pass. Run this review for new designs, electrical/topology/BOM/value/safety changes, unexpected parity mismatches, or explicit user review requests.
+
 ## Brief for the reviewer
 
 Act as a hardware schematic checker who did not design this circuit. Work only

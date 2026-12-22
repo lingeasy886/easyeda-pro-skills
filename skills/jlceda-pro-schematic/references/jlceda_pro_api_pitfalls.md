@@ -66,6 +66,12 @@ Battle-tested pitfalls and exact verified workarounds for **JLCEDA Pro V4.x** (`
 - **Current EDA UI language (async)**: `await eda.sys_I18n.getCurrentLanguage()` → e.g. `'zh-Hans'`, `'en'`. Fall back to host OS locale if unavailable.
 
 ### Custom Company / Team LOGO Embedding & Native Title-Block Replacement
+- **Switching Sheet Paper Size (`A4` / `A3` / `A2`) per Page**:
+  - JLCEDA Pro's native parametric `sheet` component (`componentType === 'sheet'`) stores paper dimensions directly in `otherProperty`:
+    - `A4`: `{ 'Page Size': 'A4', Width: '1170', Height: '825', 'X Region Count': '4', 'Y Region Count': '4' }` (inner border `[10..1160] × [10..815]`, title block `[458..1160] × [10..190]`).
+    - `A3`: `{ 'Page Size': 'A3', Width: '1655', Height: '1170', 'X Region Count': '6', 'Y Region Count': '4' }` (inner border `[10..1645] × [10..1160]`, title block `[943..1645] × [10..190]`).
+    - `A2`: `{ 'Page Size': 'A2', Width: '2339', Height: '1654', 'X Region Count': '8', 'Y Region Count': '6' }`.
+  - Update via `sheet.setState_OtherProperty({ ...origOther, 'Page Size': 'A4', Width: '1170', Height: '825', 'X Region Count': '4', 'Y Region Count': '4' }); await sheet.done();` (do NOT use `eda.sch_PrimitiveComponent.modify(sheetId, ...)` which throws `仅当器件类型为元件时允许使用该函数进行修改`). **CRITICAL**: resizing an existing `sheet` shrinks/expands the border, but its visible title-block child attributes (`Company`, `Drawed`, `Reviewed`, `Version`, `Page Size`, `Part Number`, `@Project Name`, `@Schematic Name`, `@Page Name`, `@Page No`, `@Page Count`, `@Create Date`, `@Update Date`) keep their old X coordinates! Always shift every visible title-block child attribute (`key !== 'Symbol' && x != null`) by **`dx = newWidth - oldWidth`** (e.g., `-485` for `A3 -> A4`, `+485` for `A4 -> A3`) via `eda.sch_PrimitiveAttribute.modify(attrId, { x: oldX + dx })`, then `await eda.sch_Document.save()`, and verify the exported PNG.
 - **Mode 1 — True Native Title-Block Replacement (Recommended when placing LOGO in the title block)**:
   - Official system sheet symbols (`libraryType: '3'`, `type: 20`):
     - `Sheet-Symbol_A4`: `symbolUuid = 'f2baecf085944dad81faf9a0fd6bfcea'` (title-block logo cell `[458..678] × [10..50]` in Y-up editor coords, `220 × 40`)

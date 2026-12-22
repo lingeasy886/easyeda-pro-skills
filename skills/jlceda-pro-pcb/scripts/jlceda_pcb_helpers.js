@@ -71,8 +71,9 @@ async function editBoard(projectUuid, pcbUuid, name, edit) {
 /**
  * Draw a closed rectangular board outline with rounded corners on Board Outline Layer (11).
  * Uses Cartesian Y-up rect polygon ['R', xLeft, yTop, width, height, rot, cornerR].
+ * Locked by default once the board outline is confirmed.
  */
-async function drawBoardOutline(widthMm, heightMm, cornerRMm = 2.0, originXMm = 0, originYMm = 0, lineWidthMm = 0.2) {
+async function drawBoardOutline(widthMm, heightMm, cornerRMm = 2.0, originXMm = 0, originYMm = 0, lineWidthMm = 0.2, lock = true) {
   if (!(widthMm > 0 && heightMm > 0 && cornerRMm >= 0 && 2 * cornerRMm <= Math.min(widthMm, heightMm))) throw new Error('Invalid outline size or radius');
   const poly = eda.pcb_MathPolygon.createPolygon([
     'R',
@@ -83,15 +84,17 @@ async function drawBoardOutline(widthMm, heightMm, cornerRMm = 2.0, originXMm = 
     0,
     mm(cornerRMm),
   ]);
-  return eda.pcb_PrimitivePolyline.create('', LAYERS.OUTLINE, poly, mm(lineWidthMm), true);
+  return eda.pcb_PrimitivePolyline.create('', LAYERS.OUTLINE, poly, mm(lineWidthMm), lock);
 }
 
 /**
- * Draw a stadium-shaped (CNC router pill) milled through-slot on Board Outline Layer (11).
+ * Draw a stadium-shaped (CNC router pill) milled through-slot as a true Board Cutout Region
+ * using pcb_PrimitiveFill on Multi-Layer (LAYERS.MULTI = 12).
  * Supports horizontal (y1 === y2) or vertical (x1 === x2) slots.
  * (x1, y1) and (x2, y2) are the OUTER end bounds of the slot.
+ * Locked by default once confirmed.
  */
-async function drawMilledSlot(x1Mm, y1Mm, x2Mm, y2Mm, widthMm = 1.5, lineWidthMm = 0.15) {
+async function drawMilledSlot(x1Mm, y1Mm, x2Mm, y2Mm, widthMm = 1.5, lineWidthMm = 0.15, lock = true) {
   if (!(widthMm > 0 && Math.hypot(x2Mm - x1Mm, y2Mm - y1Mm) >= widthMm)) throw new Error('Invalid slot size');
   let xLeft, yTop, w, h, r;
   if (Math.abs(y1Mm - y2Mm) < 1e-6) {
@@ -110,7 +113,61 @@ async function drawMilledSlot(x1Mm, y1Mm, x2Mm, y2Mm, widthMm = 1.5, lineWidthMm
     throw new Error('drawMilledSlot supports horizontal or vertical slots');
   }
   const poly = eda.pcb_MathPolygon.createPolygon(['R', mm(xLeft), mm(yTop), mm(w), mm(h), 0, mm(r)]);
-  return eda.pcb_PrimitivePolyline.create('', LAYERS.OUTLINE, poly, mm(lineWidthMm), true);
+  // Multi-Layer (12) on pcb_PrimitiveFill represents a Board Cutout Region (挖槽区域)
+  return eda.pcb_PrimitiveFill.create(LAYERS.MULTI, poly, '', 0, mm(lineWidthMm), lock);
+}
+
+/**
+ * Draw a non-manufacturing reference rectangle (and optional centered label) on Document Layer (13)
+ * for functional zones, keepout/guard references, or connector placement guides.
+ */
+async function addDocRect(x1Mm, y1Mm, x2Mm, y2Mm, label = '', lineWidthMm = 0.15, heightMm = 1.2, lock = false) {
+  const xL = Math.min(x1Mm, x2Mm);
+  const yB = Math.min(y1Mm, y2Mm);
+  const w = Math.abs(x2Mm - x1Mm);
+  const h = Math.abs(y2Mm - y1Mm);
+  const poly = eda.pcb_MathPolygon.createPolygon(['R', mm(xL), mm(yB + h), mm(w), mm(h), 0, 0]);
+  const rect = await eda.pcb_PrimitivePolyline.create('', LAYERS.DOC, poly, mm(lineWidthMm), lock);
+  let textObj = null;
+  if (label) {
+    textObj = await eda.pcb_PrimitiveString.create(
+      LAYERS.DOC,
+      mm(xL + w / 2),
+      mm(yB + h / 2),
+      label,
+      'default',
+      mm(heightMm),
+      mm(0.15),
+      5,
+      0,
+      false,
+      0,
+      false,
+      lock
+    );
+  }
+  return { rect, text: textObj };
+}
+
+/**
+ * Place a reference text note on Document Layer (13).
+ */
+async function addDocText(xMm, yMm, text, heightMm = 1.2, strokeMm = 0.15, alignMode = 5, rot = 0, lock = false) {
+  return eda.pcb_PrimitiveString.create(
+    LAYERS.DOC,
+    mm(xMm),
+    mm(yMm),
+    text,
+    'default',
+    mm(heightMm),
+    mm(strokeMm),
+    alignMode,
+    rot,
+    false,
+    0,
+    false,
+    lock
+  );
 }
 
 /**
@@ -329,6 +386,40 @@ async function addSilkDashedLine(layer, x1Mm, y1Mm, x2Mm, y2Mm, dashMm = 1.2, ga
     await addSilkLine(layer, x1Mm + ux * pos, y1Mm + uy * pos, x1Mm + ux * end, y1Mm + uy * end, widthMm);
     pos += dashMm + gapMm;
   }
+}
+
+/**
+ * Batch show or hide all component designators (and optionally hide Name/Footprint/Device/Value).
+ * Recommended: call with visible=false before layout/routing so silkscreen doesn't clutter or inflate bboxes,
+ * then restore and arrange silkscreen uniformly after routing and copper pours finish.
+ */
+async function setAllDesignatorsVisible(visible = false, hideMetaAttrs = true) {
+  const comps = await eda.pcb_PrimitiveComponent.getAll();
+  let modified = 0;
+  for (const c of comps) {
+    const cid = c.getState_PrimitiveId();
+    const attrs = await eda.pcb_PrimitiveAttribute.getAll(cid);
+    for (const a of attrs) {
+      const key = a.getState_Key();
+      const aid = a.getState_PrimitiveId();
+      if (key === 'Designator') {
+        await eda.pcb_PrimitiveAttribute.modify(aid, { valueVisible: visible, keyVisible: false });
+        modified++;
+      } else if (hideMetaAttrs && ['Name', 'Footprint', 'Device', 'Value'].includes(key)) {
+        await eda.pcb_PrimitiveAttribute.modify(aid, { valueVisible: false, keyVisible: false });
+        modified++;
+      }
+    }
+  }
+  return modified;
+}
+
+/**
+ * Draw a thin silkscreen leader line pointing from a displaced designator (in nearby blank area)
+ * to its dense component body. Avoid pads and solder-mask openings.
+ */
+async function addDesignatorLeader(layer, fromXMm, fromYMm, toXMm, toYMm, widthMm = 0.15) {
+  return addSilkLine(layer, fromXMm, fromYMm, toXMm, toYMm, widthMm);
 }
 
 /**

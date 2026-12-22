@@ -1,0 +1,830 @@
+#!/usr/bin/env python3
+"""
+Standalone PCB Routing Rules & International Craftsmanship Auditor.
+
+Reads a live canvas snapshot exported by `export_pcb_routing_snapshot.js` and checks:
+  1. Live net-class track width & via size compliance
+  2. Via-in-SMD-pad & hole-to-hole spacing (exact minimum measured)
+  3. Geometry & craftsmanship (IPC-2221 / Altium / ADI / TI / Bogatin / Hartley):
+       - Acute angles (< 88 deg, acid traps) within tracks & at T-junctions
+       - Sharp 90-deg bends (excluding TH pad centers & T-junctions)
+       - Non-octilinear angles (not multiple of 45 deg, excluding short pad snaps)
+       - Staircase / short-jog micro-segments (< 0.45 mm zig-zags)
+       - Centered orthogonal SMD pad entry (detects diagonal corner stabbing)
+       - Signal via counts & GND fanout stub alignment/length
+  4. Reference-plane split crossing detection (tracks crossing between different-net L2 pours)
+  5. Exact copper-to-copper clearance audit & optional cross-domain isolation spec checks
+
+Usage:
+  python3 audit_routing_quality.py snapshot.json [--spec domain_spec.json] [--out report.json]
+"""
+import argparse
+import collections
+import json
+import math
+import sys
+
+SNAP_TOL = 0.015  # 15 um endpoint matching tolerance
+
+
+def pt_key(x, y):
+    return (round(x / 0.01) * 0.01, round(y / 0.01) * 0.01)
+
+
+def pt_to_rect_dist(px, py, x1, y1, x2, y2):
+    dx = 0.0 if x1 <= px <= x2 else (x1 - px if px < x1 else px - x2)
+    dy = 0.0 if y1 <= py <= y2 else (y1 - py if py < y1 else py - y2)
+    return math.hypot(dx, dy)
+
+
+def pt_to_seg_dist(px, py, ax, ay, bx, by):
+    vx, vy = bx - ax, by - ay
+    l2 = vx * vx + vy * vy
+    if l2 < 1e-9:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * vx + (py - ay) * vy) / l2))
+    return math.hypot(px - (ax + t * vx), py - (ay + t * vy))
+
+
+def seg_to_seg_dist(ax, ay, bx, by, cx, cy, dx, dy):
+    def ccw(p1x, p1y, p2x, p2y, p3x, p3y):
+        return (p3y - p1y) * (p2x - p1x) - (p2y - p1y) * (p3x - p1x)
+
+    d1 = ccw(ax, ay, bx, by, cx, cy)
+    d2 = ccw(ax, ay, bx, by, dx, dy)
+    d3 = ccw(cx, cy, dx, dy, ax, ay)
+    d4 = ccw(cx, cy, dx, dy, bx, by)
+    if ((d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0)) and ((d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0)):
+        return 0.0
+    return min(
+        pt_to_seg_dist(ax, ay, cx, cy, dx, dy),
+        pt_to_seg_dist(bx, by, cx, cy, dx, dy),
+        pt_to_seg_dist(cx, cy, ax, ay, bx, by),
+        pt_to_seg_dist(dx, dy, ax, ay, bx, by),
+    )
+
+
+def seg_to_rect_dist(ax, ay, bx, by, x1, y1, x2, y2):
+    if (x1 <= ax <= x2 and y1 <= ay <= y2) or (x1 <= bx <= x2 and y1 <= by <= y2):
+        return 0.0
+    return min(
+        seg_to_seg_dist(ax, ay, bx, by, x1, y1, x2, y1),
+        seg_to_seg_dist(ax, ay, bx, by, x2, y1, x2, y2),
+        seg_to_seg_dist(ax, ay, bx, by, x2, y2, x1, y2),
+        seg_to_seg_dist(ax, ay, bx, by, x1, y2, x1, y1),
+    )
+
+
+def angle_deg(v1x, v1y, v2x, v2y):
+    l1, l2 = math.hypot(v1x, v1y), math.hypot(v2x, v2y)
+    if l1 < 1e-6 or l2 < 1e-6:
+        return 180.0
+    c = max(-1.0, min(1.0, (v1x * v2x + v1y * v2y) / (l1 * l2)))
+    return math.degrees(math.acos(c))
+
+
+def is_octilinear_dir(dx, dy, tol_deg=3.0):
+    if math.hypot(dx, dy) < 1e-6:
+        return True
+    ang = math.degrees(math.atan2(dy, dx)) % 45.0
+    return min(ang, 45.0 - ang) <= tol_deg
+
+
+def load_snapshot(path):
+    raw = json.load(open(path, "r", encoding="utf-8"))
+    return raw["value"] if isinstance(raw, dict) and "value" in raw and "meta" not in raw else raw
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Audit PCB routing rules and craftsmanship from live snapshot.")
+    ap.add_argument("snapshot", help="JSON output from export_pcb_routing_snapshot.js")
+    ap.add_argument("--spec", help="Optional JSON defining cross-domain isolation rules and zero-via nets")
+    ap.add_argument("--out", help="Optional path to write structured JSON audit report")
+    args = ap.parse_args()
+
+    snap = load_snapshot(args.snapshot)
+    spec = json.load(open(args.spec, "r", encoding="utf-8")) if args.spec else {}
+
+    meta = snap["meta"]
+    rules = snap["rules"]
+    tracks = snap["tracks"]
+    vias = snap["vias"]
+    pads = snap["pads"]
+    pours = snap["pours"]
+    copper_fills = snap.get("copperFills", [])
+    cutouts = snap["cutouts"]
+
+    net_to_class = rules.get("netToClass", {})
+    track_rules = rules.get("trackRules", {})
+    net_rule_map = rules.get("netClassRuleMap", {})
+    def_track_rule = next((r for r in track_rules.values() if r.get("isDefault")), {"minMm": 0.15, "maxMm": 2.54})
+
+    # Helper to find track width limits for a net
+    def get_track_limits(net):
+        nc = net_to_class.get(net)
+        if nc and nc in net_rule_map:
+            rname = net_rule_map[nc].get("Track")
+            if rname and rname in track_rules:
+                return track_rules[rname], rname
+        return def_track_rule, "default"
+
+    # Build pad lookup for TH centers and SMD pads
+    th_centers = [(p["x"], p["y"], p) for p in pads if p["isTh"]]
+    smd_pads = [p for p in pads if not p["isTh"]]
+    via_centers = [(v["x"], v["y"], v) for v in vias]
+
+    def near_th_pad(x, y, rad=0.20):
+        return any(math.hypot(x - px, y - py) <= rad for px, py, _ in th_centers)
+
+    def near_any_pad(x, y, net, layer):
+        for p in pads:
+            if p["net"] != net:
+                continue
+            if not p["isTh"] and p["layer"] != layer:
+                continue
+            if p["minX"] - 0.08 <= x <= p["maxX"] + 0.08 and p["minY"] - 0.08 <= y <= p["maxY"] + 0.08:
+                return p
+        return None
+
+    # =========================================================================
+    # 1. TRACK WIDTH COMPLIANCE
+    # =========================================================================
+    width_violations = []
+    min_width_by_class = collections.defaultdict(lambda: 1e9)
+    for tr in tracks:
+        lim, rname = get_track_limits(tr["net"])
+        nc = net_to_class.get(tr["net"], "UNCLASSED")
+        if tr["widthMm"] < min_width_by_class[nc]:
+            min_width_by_class[nc] = tr["widthMm"]
+        if lim.get("minMm") and tr["widthMm"] < lim["minMm"] - 0.005:
+            width_violations.append({
+                "net": tr["net"], "layer": tr["layer"], "widthMm": tr["widthMm"],
+                "minMm": lim["minMm"], "rule": rname, "pos": [tr["x1"], tr["y1"]],
+            })
+        if lim.get("maxMm") and tr["widthMm"] > lim["maxMm"] + 0.005:
+            width_violations.append({
+                "net": tr["net"], "layer": tr["layer"], "widthMm": tr["widthMm"],
+                "maxMm": lim["maxMm"], "rule": rname, "pos": [tr["x1"], tr["y1"]],
+            })
+
+    # =========================================================================
+    # 2. VIA SIZE, VIA-IN-SMD-PAD & HOLE-TO-HOLE AUDIT
+    # =========================================================================
+    via_size_rule = rules.get("viaSize", {})
+    hole2hole_req = (rules.get("otherSpacing", {}).get("hole2HoleMm") or 0.30)
+    via_size_violations = []
+    via_in_smd_pad = []
+    hole2hole_violations = []
+    min_h2h = (1e9, None)
+
+    for v in vias:
+        if via_size_rule.get("drillMinMm") and v["drillMm"] < via_size_rule["drillMinMm"] - 0.005:
+            via_size_violations.append({"via": v, "issue": "drill < min"})
+        if via_size_rule.get("diaMinMm") and v["diaMm"] < via_size_rule["diaMinMm"] - 0.005:
+            via_size_violations.append({"via": v, "issue": "dia < min"})
+        # Via-in-SMD-pad check
+        for p in smd_pads:
+            if p["minX"] <= v["x"] <= p["maxX"] and p["minY"] <= v["y"] <= p["maxY"]:
+                via_in_smd_pad.append({
+                    "viaNet": v["net"], "pos": [v["x"], v["y"]],
+                    "pad": f"{p['desig']}.{p['pad']}({p['net']})",
+                })
+
+    # All drilled holes (vias + TH pads with holeMm > 0)
+    all_holes = [("VIA:" + v["net"], v["x"], v["y"], v["drillMm"] * 0.5) for v in vias]
+    for p in pads:
+        if p["isTh"] and p["holeMm"] > 0:
+            all_holes.append((f"{p['desig']}.{p['pad']}({p['net']})", p["x"], p["y"], p["holeMm"] * 0.5))
+
+    for i in range(len(all_holes)):
+        n1, x1, y1, r1 = all_holes[i]
+        for j in range(i + 1, len(all_holes)):
+            n2, x2, y2, r2 = all_holes[j]
+            gap = math.hypot(x1 - x2, y1 - y2) - r1 - r2
+            if gap < min_h2h[0]:
+                min_h2h = (gap, (n1, n2, [round(x1, 2), round(y1, 2)], [round(x2, 2), round(y2, 2)]))
+            if gap < hole2hole_req - 0.005:
+                # Ignore intra-footprint TH pads of the same connector if both are same component
+                if n1.split(".")[0] == n2.split(".")[0] and not n1.startswith("VIA:"):
+                    continue
+                hole2hole_violations.append({
+                    "h1": n1, "h2": n2, "gapMm": round(gap, 3), "reqMm": hole2hole_req,
+                    "pos": [round(x1, 2), round(y1, 2)],
+                })
+
+    # =========================================================================
+    # 3. GRAPH-BASED GEOMETRY & CRAFTSMANSHIP AUDIT
+    # =========================================================================
+    # Group tracks by (net, layer) and build endpoint adjacency graph
+    node_edges = collections.defaultdict(list)
+    non_octilinear_segs = []
+    short_segs = []
+
+    for idx, tr in enumerate(tracks):
+        dx, dy = tr["x2"] - tr["x1"], tr["y2"] - tr["y1"]
+        seg_len = math.hypot(dx, dy)
+        if seg_len < 1e-4:
+            continue
+        k1 = (tr["net"], tr["layer"], pt_key(tr["x1"], tr["y1"]))
+        k2 = (tr["net"], tr["layer"], pt_key(tr["x2"], tr["y2"]))
+        node_edges[k1].append((idx, dx, dy, seg_len, (tr["x2"], tr["y2"])))
+        node_edges[k2].append((idx, -dx, -dy, seg_len, (tr["x1"], tr["y1"])))
+
+        # Non-octilinear check (ignore ultra-short pad-center snaps <= 0.35 mm)
+        if seg_len > 0.35 and not is_octilinear_dir(dx, dy, tol_deg=3.0):
+            ang = round(math.degrees(math.atan2(dy, dx)) % 180.0, 1)
+            non_octilinear_segs.append({
+                "net": tr["net"], "layer": tr["layer"], "lenMm": round(seg_len, 2),
+                "angleDeg": ang, "p1": [tr["x1"], tr["y1"]], "p2": [tr["x2"], tr["y2"]],
+            })
+        if seg_len < 0.45:
+            short_segs.append(idx)
+
+    acute_angles = []
+    sharp_90_bends = []
+    staircase_jogs = []
+
+    for (net, layer, pk), inc in node_edges.items():
+        deg = len(inc)
+        if deg < 2:
+            continue
+        x, y = pk
+        at_th = near_th_pad(x, y, rad=0.25)
+        at_pad = near_any_pad(x, y, net, layer) is not None
+        # Check pairwise angles between incident segments at this node
+        for a_i in range(deg):
+            idx1, vx1, vy1, l1, _ = inc[a_i]
+            for b_i in range(a_i + 1, deg):
+                idx2, vx2, vy2, l2, _ = inc[b_i]
+                ang = angle_deg(vx1, vy1, vx2, vy2)
+                if ang < 87.5:
+                    # Ignore two branches both landing inside the same pad body (e.g. pad-center Y-fanout)
+                    if at_pad and min(l1, l2) < 0.30:
+                        continue
+                    acute_angles.append({
+                        "net": net, "layer": layer, "angleDeg": round(ang, 1),
+                        "pos": [round(x, 2), round(y, 2)], "degree": deg,
+                        "lens": [round(l1, 2), round(l2, 2)],
+                    })
+                elif deg == 2 and 87.5 <= ang <= 95.0 and not at_pad:
+                    sharp_90_bends.append({
+                        "net": net, "layer": layer, "angleDeg": round(ang, 1),
+                        "pos": [round(x, 2), round(y, 2)],
+                        "lens": [round(l1, 2), round(l2, 2)],
+                    })
+        # Staircase jog: degree-2 bend where BOTH incident segments are < 0.45 mm and not collinear
+        if deg == 2:
+            (_, vx1, vy1, l1, _), (_, vx2, vy2, l2, _) = inc
+            ang = angle_deg(vx1, vy1, vx2, vy2)
+            if l1 < 0.45 and l2 < 0.45 and ang < 168.0 and not at_pad:
+                staircase_jogs.append({
+                    "net": net, "layer": layer, "angleDeg": round(ang, 1),
+                    "pos": [round(x, 2), round(y, 2)], "lens": [round(l1, 2), round(l2, 2)],
+                })
+
+    # =========================================================================
+    # 4. SMD PAD CENTERED ORTHOGONAL ENTRY AUDIT
+    # =========================================================================
+    non_orthogonal_pad_entries = []
+    for p in smd_pads:
+        if not p["net"]:
+            continue
+        pw = p["maxX"] - p["minX"]
+        ph = p["maxY"] - p["minY"]
+        # Check segments touching this pad center or interior
+        for tr in tracks:
+            if tr["net"] != p["net"] or tr["layer"] != p["layer"]:
+                continue
+            d1 = math.hypot(tr["x1"] - p["x"], tr["y1"] - p["y"])
+            d2 = math.hypot(tr["x2"] - p["x"], tr["y2"] - p["y"])
+            if d1 <= 0.12 or d2 <= 0.12:
+                ox, oy = (tr["x2"] - tr["x1"], tr["y2"] - tr["y1"]) if d1 <= 0.12 else (tr["x1"] - tr["x2"], tr["y1"] - tr["y2"])
+                slen = math.hypot(ox, oy)
+                if slen < 0.15:
+                    continue
+                # Angle to nearest horizontal or vertical axis (0 deg = orthogonal, 45 deg = diagonal!)
+                ang_hv = min(
+                    abs(math.degrees(math.atan2(abs(oy), abs(ox)))),
+                    abs(90.0 - math.degrees(math.atan2(abs(oy), abs(ox)))),
+                )
+                if ang_hv > 12.0:
+                    # Only flag elongated pads (SOIC/SOT/0603/1206) or diagonal > 20 deg leaving pad
+                    if (max(pw, ph) / max(0.1, min(pw, ph)) >= 1.15) or ang_hv > 20.0:
+                        non_orthogonal_pad_entries.append({
+                            "pad": f"{p['desig']}.{p['pad']}", "net": p["net"], "layer": tr["layer"],
+                            "offAxisDeg": round(ang_hv, 1), "segLenMm": round(slen, 2),
+                            "pos": [round(p["x"], 2), round(p["y"], 2)],
+                        })
+
+    # =========================================================================
+    # 5. VIA COUNTS PER SIGNAL NET & GND FANOUT ALIGNMENT
+    # =========================================================================
+    vias_by_net = collections.Counter(v["net"] for v in vias)
+    high_via_signals = []
+    gnd_nets = set(spec.get("gndNets", ["GND", "AGND", "DGND", "AGND_NA", "GUARD"]))
+    pwr_nets = set(spec.get("pwrNets", []))
+    for net, cnt in vias_by_net.most_common():
+        nc = net_to_class.get(net, "")
+        is_gnd_or_pwr_cls = (nc in ("GND_DOMAINS", "PA_GUARD") or nc.startswith("GND") or nc.startswith("PWR"))
+        if net in gnd_nets or net in pwr_nets or is_gnd_or_pwr_cls:
+            continue
+        if cnt >= 4:
+            high_via_signals.append({"net": net, "viaCount": cnt})
+
+    # Check GND fanout stubs (short L1 track directly connecting an SMD GND pad to a GND via)
+    gnd_stub_non_cardinal = []
+    gnd_stub_long = []
+    for v in vias:
+        if v["net"] not in gnd_nets:
+            continue
+        for tr in tracks:
+            if tr["net"] != v["net"] or tr["layer"] != 1:
+                continue
+            d1 = math.hypot(tr["x1"] - v["x"], tr["y1"] - v["y"])
+            d2 = math.hypot(tr["x2"] - v["x"], tr["y2"] - v["y"])
+            if d1 < 0.03 or d2 < 0.03:
+                ox, oy = (tr["x2"], tr["y2"]) if d1 < 0.03 else (tr["x1"], tr["y1"])
+                p = near_any_pad(ox, oy, v["net"], 1)
+                if p and not p["isTh"]:
+                    slen = math.hypot(tr["x2"] - tr["x1"], tr["y2"] - tr["y1"])
+                    dx, dy = abs(tr["x2"] - tr["x1"]), abs(tr["y2"] - tr["y1"])
+                    ang_hv = min(math.degrees(math.atan2(dy, dx)), 90.0 - math.degrees(math.atan2(dy, dx))) if slen > 0.05 else 0.0
+                    if ang_hv > 5.0:
+                        gnd_stub_non_cardinal.append({
+                            "pad": f"{p['desig']}.{p['pad']}", "net": v["net"],
+                            "lenMm": round(slen, 2), "offAxisDeg": round(ang_hv, 1),
+                            "viaPos": [v["x"], v["y"]],
+                        })
+                    if slen > 2.2:
+                        gnd_stub_long.append({
+                            "pad": f"{p['desig']}.{p['pad']}", "net": v["net"],
+                            "lenMm": round(slen, 2), "viaPos": [v["x"], v["y"]],
+                        })
+
+    # =========================================================================
+    # 5.5 NEW CRAFTSMANSHIP CHECKS (4 USER-ADDED ENGINEERING RULES)
+    #   (A) Duplicate / collinearly overlapping same-net same-layer tracks
+    #   (B) Chained close redundant signal vias (< 2.0 mm)
+    #   (C) Short 45-deg chamfers (< 0.70 mm) & mergeable adjacent 45-deg bends
+    #   (D) Secondary-layer underpass bridge length vs L1 crossing span
+    #   (E) Power rail track width & copper-pour coverage
+    # =========================================================================
+    # (A) Duplicate / overlapping same-net same-layer track segments
+    duplicate_overlapping_tracks = []
+    segs_by_nl = collections.defaultdict(list)
+    for idx, tr in enumerate(tracks):
+        if math.hypot(tr["x2"] - tr["x1"], tr["y2"] - tr["y1"]) >= 0.01:
+            segs_by_nl[(tr["net"], tr["layer"])].append((idx, tr))
+
+    for (net, layer), slist in segs_by_nl.items():
+        n_s = len(slist)
+        for i in range(n_s):
+            idx1, a = slist[i]
+            ax1, ay1, ax2, ay2 = a["x1"], a["y1"], a["x2"], a["y2"]
+            al = math.hypot(ax2 - ax1, ay2 - ay1)
+            ux, uy = (ax2 - ax1) / al, (ay2 - ay1) / al
+            for j in range(i + 1, n_s):
+                idx2, b = slist[j]
+                bx1, by1, bx2, by2 = b["x1"], b["y1"], b["x2"], b["y2"]
+                bl = math.hypot(bx2 - bx1, by2 - by1)
+                vx, vy = (bx2 - bx1) / bl, (by2 - by1) / bl
+                # Parallel check (|dot| > 0.996 => within ~5 deg)
+                if abs(ux * vx + uy * vy) < 0.996:
+                    continue
+                # Lateral perpendicular distance from b's endpoints to line through a
+                lat1 = abs((bx1 - ax1) * (-uy) + (by1 - ay1) * ux)
+                lat2 = abs((bx2 - ax1) * (-uy) + (by2 - ay1) * ux)
+                if max(lat1, lat2) > 0.10:
+                    continue
+                # Longitudinal projection overlap along a's axis
+                p1 = (bx1 - ax1) * ux + (by1 - ay1) * uy
+                p2 = (bx2 - ax1) * ux + (by2 - ay1) * uy
+                ov_lo = max(0.0, min(p1, p2))
+                ov_hi = min(al, max(p1, p2))
+                if ov_hi - ov_lo > 0.05:
+                    duplicate_overlapping_tracks.append({
+                        "net": net, "layer": layer,
+                        "overlapMm": round(ov_hi - ov_lo, 2),
+                        "lateralMm": round(max(lat1, lat2), 3),
+                        "seg1": [[ax1, ay1], [ax2, ay2]],
+                        "seg2": [[bx1, by1], [bx2, by2]],
+                    })
+
+    # (B) Chained close redundant vias on same SIGNAL net (< 2.0 mm, excl GND & ALL power nets which intentionally use multi-via stitching clusters!)
+    high_curr_pwr = set(spec.get("highCurrentPwrNets", ["SW_12V", "HV_FEED"]))
+    chained_close_vias = []
+    vias_grouped = collections.defaultdict(list)
+    for v in vias:
+        vias_grouped[v["net"]].append(v)
+    for net, vlist in vias_grouped.items():
+        nc = net_to_class.get(net, "")
+        is_pwr_or_gnd = (
+            net in gnd_nets or net in pwr_nets or net in high_curr_pwr
+            or nc in ("GND_DOMAINS", "PA_GUARD") or nc.startswith("GND") or nc.startswith("PWR")
+        )
+        if is_pwr_or_gnd:
+            continue
+        for i in range(len(vlist)):
+            for j in range(i + 1, len(vlist)):
+                d = math.hypot(vlist[i]["x"] - vlist[j]["x"], vlist[i]["y"] - vlist[j]["y"])
+                if d < 2.0:
+                    chained_close_vias.append({
+                        "net": net, "distMm": round(d, 2),
+                        "v1": [vlist[i]["x"], vlist[i]["y"]],
+                        "v2": [vlist[j]["x"], vlist[j]["y"]],
+                    })
+
+    # (C) Short 45-deg chamfers (< 0.70 mm) & mergeable adjacent 45-deg bends (short straight bridge < 1.20 mm)
+    short_45_chamfers = []
+    mergeable_double_bends = []
+
+    def seg_kind(tr):
+        dx, dy = abs(tr["x2"] - tr["x1"]), abs(tr["y2"] - tr["y1"])
+        l = math.hypot(dx, dy)
+        if l < 1e-4:
+            return "ZERO", 0.0
+        if dy < 0.03:
+            return "H", l
+        if dx < 0.03:
+            return "V", l
+        if abs(dx - dy) / l < 0.08:
+            return "D", l
+        return "OTHER", l
+
+    for idx, tr in enumerate(tracks):
+        kind, slen = seg_kind(tr)
+        k1 = (tr["net"], tr["layer"], pt_key(tr["x1"], tr["y1"]))
+        k2 = (tr["net"], tr["layer"], pt_key(tr["x2"], tr["y2"]))
+        inc1 = node_edges.get(k1, [])
+        inc2 = node_edges.get(k2, [])
+        if len(inc1) == 2 and len(inc2) == 2:
+            o1_idx = inc1[1][0] if inc1[0][0] == idx else inc1[0][0]
+            o2_idx = inc2[1][0] if inc2[0][0] == idx else inc2[0][0]
+            k_o1, l_o1 = seg_kind(tracks[o1_idx])
+            k_o2, l_o2 = seg_kind(tracks[o2_idx])
+            # Short 45-deg chamfer sandwiched between H and V
+            if kind == "D" and slen < 0.70 and {k_o1, k_o2} == {"H", "V"} and min(l_o1, l_o2) >= 0.80:
+                short_45_chamfers.append({
+                    "net": tr["net"], "layer": tr["layer"], "chamferLenMm": round(slen, 2),
+                    "adjLensMm": [round(l_o1, 2), round(l_o2, 2)],
+                    "pos": [round((tr["x1"] + tr["x2"]) * 0.5, 2), round((tr["y1"] + tr["y2"]) * 0.5, 2)],
+                })
+            # Mergeable double-bend: short H or V (< 1.20 mm) sandwiched between two 45-deg diagonals
+            if kind in ("H", "V") and slen < 1.20 and k_o1 == "D" and k_o2 == "D":
+                mergeable_double_bends.append({
+                    "net": tr["net"], "layer": tr["layer"], "midLenMm": round(slen, 2),
+                    "diagLensMm": [round(l_o1, 2), round(l_o2, 2)],
+                    "pos": [round((tr["x1"] + tr["x2"]) * 0.5, 2), round((tr["y1"] + tr["y2"]) * 0.5, 2)],
+                })
+
+    # (D) Long secondary-layer (L4/L3) bridge audit for signals that hop off L1 and return to L1
+    long_secondary_bridges = []
+    l1_tracks = [t for t in tracks if t["layer"] == 1]
+    l1_pads = [p for p in pads if p["isTh"] or p["layer"] == 1]
+    for (net, layer), slist in segs_by_nl.items():
+        nc = net_to_class.get(net, "")
+        is_gnd_or_pwr_cls = (nc in ("GND_DOMAINS", "PA_GUARD") or nc.startswith("GND") or nc.startswith("PWR"))
+        if layer == 1 or net in gnd_nets or net in pwr_nets or is_gnd_or_pwr_cls:
+            continue
+        # Connected components on this secondary layer
+        adj = collections.defaultdict(list)
+        seg_map = {}
+        for idx, tr in slist:
+            u = pt_key(tr["x1"], tr["y1"])
+            v = pt_key(tr["x2"], tr["y2"])
+            adj[u].append((v, idx))
+            adj[v].append((u, idx))
+            seg_map[idx] = tr
+        seen_nodes = set()
+        for start_u in list(adj.keys()):
+            if start_u in seen_nodes:
+                continue
+            comp_segs = set()
+            q = [start_u]
+            seen_nodes.add(start_u)
+            while q:
+                cur = q.pop()
+                for nxt, sidx in adj[cur]:
+                    comp_segs.add(sidx)
+                    if nxt not in seen_nodes:
+                        seen_nodes.add(nxt)
+                        q.append(nxt)
+            total_len = sum(math.hypot(seg_map[i]["x2"] - seg_map[i]["x1"], seg_map[i]["y2"] - seg_map[i]["y1"]) for i in comp_segs)
+            if total_len < 6.0:
+                continue
+            # Sample every 1.0 mm along this secondary-layer span to see what % actually runs under L1 other-net copper
+            total_samples = 0
+            covered_samples = 0
+            for i in comp_segs:
+                tr = seg_map[i]
+                sl = math.hypot(tr["x2"] - tr["x1"], tr["y2"] - tr["y1"])
+                steps = max(1, int(math.ceil(sl / 1.0)))
+                for s in range(steps + 1):
+                    t = s / steps
+                    px = tr["x1"] + (tr["x2"] - tr["x1"]) * t
+                    py = tr["y1"] + (tr["y2"] - tr["y1"]) * t
+                    total_samples += 1
+                    blocked_l1 = False
+                    for l1t in l1_tracks:
+                        if l1t["net"] == net:
+                            continue
+                        if pt_to_seg_dist(px, py, l1t["x1"], l1t["y1"], l1t["x2"], l1t["y2"]) < 0.75:
+                            blocked_l1 = True
+                            break
+                    if not blocked_l1:
+                        for l1p in l1_pads:
+                            if l1p["net"] == net:
+                                continue
+                            if pt_to_rect_dist(px, py, l1p["minX"], l1p["minY"], l1p["maxX"], l1p["maxY"]) < 0.75:
+                                blocked_l1 = True
+                                break
+                    if blocked_l1:
+                        covered_samples += 1
+            l1_block_pct = round(100.0 * covered_samples / max(1, total_samples), 1)
+            # Flag if span >= 6.0 mm and < 45% of its length actually crosses L1 obstacles (could stay on L1 longer!)
+            if l1_block_pct < 45.0:
+                rep_tr = seg_map[next(iter(comp_segs))]
+                long_secondary_bridges.append({
+                    "net": net, "layer": layer, "spanLenMm": round(total_len, 2),
+                    "l1ObstacleCoveragePct": l1_block_pct,
+                    "samplePos": [rep_tr["x1"], rep_tr["y1"]],
+                })
+
+    # (E) Power rail track width & local copper-fill / pour coverage audit
+    pour_nets = {pr["net"] for pr in pours if pr.get("net")}
+    fill_nets = {fl["net"] for fl in copper_fills if fl.get("net")}
+    all_pwr_nets = set(pwr_nets) | {n for n, c in net_to_class.items() if "PWR" in c}
+    power_rail_audit = []
+    thin_power_rails = []
+    for pnet in sorted(all_pwr_nets):
+        ptrs = [t for t in tracks if t["net"] == pnet]
+        has_pour = pnet in pour_nets
+        has_fill = pnet in fill_nets
+        if not ptrs and not has_fill and not has_pour:
+            continue
+        widths = sorted(t["widthMm"] for t in ptrs) if ptrs else [0.0]
+        tot_len = round(sum(math.hypot(t["x2"] - t["x1"], t["y2"] - t["y1"]) for t in ptrs), 2)
+        min_w = widths[0]
+        med_w = widths[len(widths) // 2]
+        # Count segments < 0.50 mm (outside short <1.5 mm IC pin neck-downs)
+        long_thin = sum(1 for t in ptrs if t["widthMm"] < 0.50 and math.hypot(t["x2"] - t["x1"], t["y2"] - t["y1"]) >= 1.5)
+        rec = {
+            "net": pnet, "segCount": len(ptrs), "totalLenMm": tot_len,
+            "minWidthMm": min_w, "medianWidthMm": med_w,
+            "hasCopperPour": has_pour, "hasCopperFill": has_fill, "longThinSegsLt050": long_thin,
+        }
+        power_rail_audit.append(rec)
+        if not (has_pour or has_fill) and long_thin > 0:
+            thin_power_rails.append(rec)
+
+    # =========================================================================
+    # 6. REFERENCE PLANE SPLIT-CROSSING AUDIT (L1 / L3 OVER L2 POURS)
+    # =========================================================================
+    l2_pours = [pr for pr in pours if pr["layer"] == 15 and pr.get("bbox")]
+    # Sort pours by priority ascending (lower priority number = higher precedence in JLCEDA)
+    l2_pours.sort(key=lambda pr: (pr["priority"] if pr["priority"] is not None else 99))
+
+    def l2_ref_net_at(x, y):
+        for pr in l2_pours:
+            b = pr["bbox"]
+            if b["minX"] <= x <= b["maxX"] and b["minY"] <= y <= b["maxY"]:
+                return pr["net"]
+        return None
+
+    split_crossings = []
+    if l2_pours:
+        for tr in tracks:
+            if tr["layer"] not in (1, 16):  # L1 & L3 are directly adjacent to L2 (15)
+                continue
+            if tr["net"] in gnd_nets or tr["net"] in set(spec.get("hvNets", [])):
+                continue
+            # Sample along segment every 0.5 mm
+            slen = math.hypot(tr["x2"] - tr["x1"], tr["y2"] - tr["y1"])
+            steps = max(2, int(math.ceil(slen / 0.5)))
+            refs_seen = []
+            for s in range(steps + 1):
+                t = s / steps
+                rx = tr["x1"] + (tr["x2"] - tr["x1"]) * t
+                ry = tr["y1"] + (tr["y2"] - tr["y1"]) * t
+                rn = l2_ref_net_at(rx, ry)
+                if rn and (not refs_seen or refs_seen[-1] != rn):
+                    refs_seen.append(rn)
+            if len(set(refs_seen)) > 1:
+                split_crossings.append({
+                    "net": tr["net"], "layer": tr["layer"], "refsCrossed": refs_seen,
+                    "p1": [tr["x1"], tr["y1"]], "p2": [tr["x2"], tr["y2"]],
+                })
+
+    # =========================================================================
+    # 7. OPTIONAL CROSS-DOMAIN ISOLATION & ZERO-VIA SPEC CHECKS
+    # =========================================================================
+    domain_checks = []
+    for dc in spec.get("domainClearances", []):
+        name = dc["name"]
+        nets_a = set(dc["netsA"])
+        nets_b = set(dc["netsB"])
+        req_mm = dc["minClearanceMm"]
+        excl_comps = set(dc.get("excludePackageComponents", []))
+
+        # Track-to-track + Track-to-pad + Pad-to-pad (separating on-board vs excluded package body!)
+        min_board = (1e9, None)
+        min_pkg = (1e9, None)
+
+        segs_a = [t for t in tracks if t["net"] in nets_a]
+        segs_b = [t for t in tracks if t["net"] in nets_b]
+        for ta in segs_a:
+            for tb in segs_b:
+                if ta["layer"] != tb["layer"]:
+                    continue
+                # Skip stub endpoints inside excluded component pads
+                d = seg_to_seg_dist(ta["x1"], ta["y1"], ta["x2"], ta["y2"],
+                                    tb["x1"], tb["y1"], tb["x2"], tb["y2"]) - (ta["widthMm"] + tb["widthMm"]) * 0.5
+                # Check if closest endpoints belong to excluded component
+                in_excl = False
+                for ec in excl_comps:
+                    for p in pads:
+                        if p["desig"] == ec:
+                            if (pt_to_seg_dist(p["x"], p["y"], ta["x1"], ta["y1"], ta["x2"], ta["y2"]) < 1.2 or
+                                    pt_to_seg_dist(p["x"], p["y"], tb["x1"], tb["y1"], tb["x2"], tb["y2"]) < 1.2):
+                                in_excl = True
+                                break
+                    if in_excl:
+                        break
+                rec = (d, f"L{ta['layer']} {ta['net']}({ta['x1']},{ta['y1']}) <-> {tb['net']}({tb['x1']},{tb['y1']})")
+                if in_excl:
+                    if d < min_pkg[0]:
+                        min_pkg = rec
+                else:
+                    if d < min_board[0]:
+                        min_board = rec
+
+        # Also check pad-to-pad between nets_a and nets_b
+        pads_a = [p for p in pads if p["net"] in nets_a]
+        pads_b = [p for p in pads if p["net"] in nets_b]
+        for pa in pads_a:
+            for pb in pads_b:
+                if not pa["isTh"] and not pb["isTh"] and pa["layer"] != pb["layer"]:
+                    continue
+                dx = max(0.0, max(pa["minX"] - pb["maxX"], pb["minX"] - pa["maxX"]))
+                dy = max(0.0, max(pa["minY"] - pb["maxY"], pb["minY"] - pa["maxY"]))
+                d = math.hypot(dx, dy)
+                same_excl = (pa["desig"] == pb["desig"] and pa["desig"] in excl_comps)
+                rec = (d, f"PAD {pa['desig']}.{pa['pad']}({pa['net']}) <-> {pb['desig']}.{pb['pad']}({pb['net']})")
+                if same_excl:
+                    if d < min_pkg[0]:
+                        min_pkg = rec
+                else:
+                    if d < min_board[0]:
+                        min_board = rec
+
+        domain_checks.append({
+            "name": name,
+            "reqMm": req_mm,
+            "boardMinMm": round(min_board[0], 3) if min_board[0] < 1e8 else None,
+            "boardMinWhere": min_board[1],
+            "passed": (min_board[0] >= req_mm - 0.01) if min_board[0] < 1e8 else True,
+            "excludedPkgMinMm": round(min_pkg[0], 3) if min_pkg[0] < 1e8 else None,
+            "excludedPkgWhere": min_pkg[1],
+        })
+
+    zero_via_violations = []
+    for net in spec.get("zeroViaNets", []):
+        if vias_by_net.get(net, 0) > 0:
+            zero_via_violations.append({"net": net, "viaCount": vias_by_net[net]})
+
+    # =========================================================================
+    # SUMMARY REPORT
+    # =========================================================================
+    report = {
+        "meta": meta,
+        "ruleCompliance": {
+            "ratlineTotal": meta["ratlineTotal"],
+            "trackWidthViolations": len(width_violations),
+            "viaSizeViolations": len(via_size_violations),
+            "viaInSmdPad": len(via_in_smd_pad),
+            "hole2HoleViolations": len(hole2hole_violations),
+            "minHole2HoleMm": round(min_h2h[0], 3) if min_h2h[0] < 1e8 else None,
+            "minHole2HoleWhere": min_h2h[1],
+            "zeroViaViolations": zero_via_violations,
+            "domainClearances": domain_checks,
+        },
+        "craftsmanship": {
+            "trackSegments": len(tracks),
+            "vias": len(vias),
+            "acuteAnglesCount": len(acute_angles),
+            "sharp90BendsCount": len(sharp_90_bends),
+            "nonOctilinearSegsCount": len(non_octilinear_segs),
+            "staircaseJogsCount": len(staircase_jogs),
+            "nonOrthogonalSmdEntriesCount": len(non_orthogonal_pad_entries),
+            "highViaSignalNetsCount": len(high_via_signals),
+            "gndStubNonCardinalCount": len(gnd_stub_non_cardinal),
+            "gndStubLongCount": len(gnd_stub_long),
+            "l2SplitCrossingsCount": len(split_crossings),
+            "duplicateOverlappingTracksCount": len(duplicate_overlapping_tracks),
+            "chainedCloseViasCount": len(chained_close_vias),
+            "short45ChamfersCount": len(short_45_chamfers),
+            "mergeableDoubleBendsCount": len(mergeable_double_bends),
+            "longSecondaryBridgesCount": len(long_secondary_bridges),
+            "thinUnpouredPowerRailsCount": len(thin_power_rails),
+        },
+        "details": {
+            "widthViolations": width_violations,
+            "viaSizeViolations": via_size_violations,
+            "viaInSmdPad": via_in_smd_pad,
+            "hole2HoleViolations": hole2hole_violations,
+            "acuteAngles": acute_angles,
+            "sharp90Bends": sharp_90_bends,
+            "nonOctilinearSegs": non_octilinear_segs,
+            "staircaseJogs": staircase_jogs,
+            "nonOrthogonalSmdEntries": non_orthogonal_pad_entries,
+            "highViaSignalNets": high_via_signals,
+            "gndStubNonCardinal": gnd_stub_non_cardinal,
+            "gndStubLong": gnd_stub_long,
+            "l2SplitCrossings": split_crossings,
+            "duplicateOverlappingTracks": duplicate_overlapping_tracks,
+            "chainedCloseVias": chained_close_vias,
+            "short45Chamfers": short_45_chamfers,
+            "mergeableDoubleBends": mergeable_double_bends,
+            "longSecondaryBridges": long_secondary_bridges,
+            "powerRailAudit": power_rail_audit,
+        },
+    }
+
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as f:
+            json.dump(report, f, indent=2, ensure_ascii=False)
+
+    print("============================================================")
+    print(f"PCB ROUTING RULES & CRAFTSMANSHIP AUDIT  (PCB: {meta['pcbUuid']})")
+    print("============================================================")
+    print(f"Tracks: {len(tracks)} segs | Vias: {len(vias)} | Pours: {meta['pourCount']} (poured: {meta['pouredCount']}) | CopperFills: {len(copper_fills)} | Ratlines: {meta['ratlineTotal']}")
+    print("\n[1] ELECTRICAL & PHYSICAL RULE COMPLIANCE")
+    print(f"  Track width violations:    {len(width_violations)}")
+    print(f"  Via size violations:       {len(via_size_violations)}")
+    print(f"  Via-in-SMD-pad violations: {len(via_in_smd_pad)}")
+    print(f"  Hole-to-hole violations:   {len(hole2hole_violations)} (min measured: {report['ruleCompliance']['minHole2HoleMm']} mm vs req {hole2hole_req} mm)")
+    if zero_via_violations:
+        print(f"  Zero-via rule violations:  {zero_via_violations}")
+    elif spec.get("zeroViaNets"):
+        print(f"  Zero-via rules ({len(spec['zeroViaNets'])} nets): 0 violations")
+    for dc in domain_checks:
+        st = "PASS" if dc["passed"] else "FAIL"
+        pkg_note = f" | excl. pkg min: {dc['excludedPkgMinMm']} mm ({dc['excludedPkgWhere']})" if dc["excludedPkgMinMm"] is not None else ""
+        print(f"  [{st}] {dc['name']}: board min = {dc['boardMinMm']} mm (req >= {dc['reqMm']} mm) @ {dc['boardMinWhere']}{pkg_note}")
+
+    print("\n[2] INTERNATIONAL ROUTING CRAFTSMANSHIP CHECKS")
+    c = report["craftsmanship"]
+    print(f"  Acute angles (<87.5 deg / acid traps): {c['acuteAnglesCount']}")
+    for x in acute_angles[:10]:
+        print(f"      ACUTE: {x['net']} L{x['layer']} {x['angleDeg']}deg @ {x['pos']} lens={x['lens']}")
+    print(f"  Sharp 90-deg bends (non-TH):           {c['sharp90BendsCount']}")
+    for x in sharp_90_bends[:10]:
+        print(f"      90DEG: {x['net']} L{x['layer']} {x['angleDeg']}deg @ {x['pos']} lens={x['lens']}")
+    print(f"  Non-octilinear segments (>0.35mm):     {c['nonOctilinearSegsCount']}")
+    for x in non_octilinear_segs[:10]:
+        print(f"      NON45: {x['net']} L{x['layer']} len={x['lenMm']}mm ang={x['angleDeg']}deg {x['p1']}->{x['p2']}")
+    print(f"  Staircase micro-jogs (<0.45mm):        {c['staircaseJogsCount']}")
+    for x in staircase_jogs[:10]:
+        print(f"      JOG:   {x['net']} L{x['layer']} {x['angleDeg']}deg @ {x['pos']} lens={x['lens']}")
+    print(f"  Non-orthogonal SMD pad entries:        {c['nonOrthogonalSmdEntriesCount']}")
+    for x in non_orthogonal_pad_entries[:12]:
+        print(f"      PAD:   {x['pad']}({x['net']}) L{x['layer']} offAxis={x['offAxisDeg']}deg len={x['segLenMm']}mm @ {x['pos']}")
+    print(f"  High-via signal nets (>=4 vias):       {c['highViaSignalNetsCount']} {high_via_signals[:8]}")
+    print(f"  Non-cardinal GND fanout stubs:         {c['gndStubNonCardinalCount']}")
+    for x in gnd_stub_non_cardinal[:10]:
+        print(f"      GND45: {x['pad']}({x['net']}) len={x['lenMm']}mm offAxis={x['offAxisDeg']}deg via={x['viaPos']}")
+    print(f"  Long GND fanout stubs (>2.2mm):        {c['gndStubLongCount']}")
+    print(f"  L1/L3 tracks crossing L2 plane splits: {c['l2SplitCrossingsCount']}")
+    for x in split_crossings[:12]:
+        print(f"      SPLIT: {x['net']} L{x['layer']} crosses {x['refsCrossed']} {x['p1']}->{x['p2']}")
+    print(f"  Duplicate / overlapping tracks:        {c['duplicateOverlappingTracksCount']}")
+    for x in duplicate_overlapping_tracks[:10]:
+        print(f"      DUP:   {x['net']} L{x['layer']} ov={x['overlapMm']}mm lat={x['lateralMm']}mm {x['seg1']} vs {x['seg2']}")
+    print(f"  Chained close signal vias (<2.0mm):    {c['chainedCloseViasCount']}")
+    for x in chained_close_vias[:10]:
+        print(f"      VIA2:  {x['net']} dist={x['distMm']}mm {x['v1']} <-> {x['v2']}")
+    print(f"  Short 45-deg chamfers (<0.70mm):       {c['short45ChamfersCount']}")
+    for x in short_45_chamfers[:10]:
+        print(f"      CHMF:  {x['net']} L{x['layer']} len={x['chamferLenMm']}mm adj={x['adjLensMm']} @ {x['pos']}")
+    print(f"  Mergeable double 45-deg bends:         {c['mergeableDoubleBendsCount']}")
+    for x in mergeable_double_bends[:10]:
+        print(f"      MRG2:  {x['net']} L{x['layer']} mid={x['midLenMm']}mm diags={x['diagLensMm']} @ {x['pos']}")
+    print(f"  Long secondary-layer bridges (>=6mm):  {c['longSecondaryBridgesCount']}")
+    for x in long_secondary_bridges[:10]:
+        print(f"      BRDG:  {x['net']} L{x['layer']} span={x['spanLenMm']}mm L1_obst={x['l1ObstacleCoveragePct']}% @ {x['samplePos']}")
+    print(f"  Thin unpoured power rails (<0.50mm):   {c['thinUnpouredPowerRailsCount']}/{len(power_rail_audit)}")
+    for x in power_rail_audit:
+        tag = "FILL+P" if (x["hasCopperFill"] and x["hasCopperPour"]) else ("FILL" if x["hasCopperFill"] else ("POURED" if x["hasCopperPour"] else ("THIN!" if x["longThinSegsLt050"] > 0 else "WIDE")))
+        print(f"      PWR[{tag:6s}]: {x['net']:14s} minW={x['minWidthMm']:.2f} medW={x['medianWidthMm']:.2f} totLen={x['totalLenMm']:6.1f}mm longThin={x['longThinSegsLt050']}")
+
+    hard_fails = (
+        len(width_violations) + len(via_size_violations) + len(via_in_smd_pad)
+        + len(hole2hole_violations) + len(zero_via_violations)
+        + sum(1 for dc in domain_checks if not dc["passed"])
+        + meta["ratlineTotal"]
+    )
+    sys.exit(0 if hard_fails == 0 else 1)
+
+
+if __name__ == "__main__":
+    main()
