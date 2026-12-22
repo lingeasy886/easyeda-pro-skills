@@ -267,11 +267,16 @@ def main():
                         "lens": [round(l1, 2), round(l2, 2)],
                     })
                 elif deg == 2 and 87.5 <= ang <= 95.0 and not at_pad:
-                    sharp_90_bends.append({
-                        "net": net, "layer": layer, "angleDeg": round(ang, 1),
-                        "pos": [round(x, 2), round(y, 2)],
-                        "lens": [round(l1, 2), round(l2, 2)],
-                    })
+                    at_via = any(
+                        v["net"] == net and math.hypot(v["x"] - x, v["y"] - y) <= v["diaMm"] * 0.5 + 0.08
+                        for v in vias
+                    )
+                    if not at_via:
+                        sharp_90_bends.append({
+                            "net": net, "layer": layer, "angleDeg": round(ang, 1),
+                            "pos": [round(x, 2), round(y, 2)],
+                            "lens": [round(l1, 2), round(l2, 2)],
+                        })
         # Staircase jog: degree-2 bend where BOTH incident segments are < 0.45 mm and not collinear
         if deg == 2:
             (_, vx1, vy1, l1, _), (_, vx2, vy2, l2, _) = inc
@@ -283,37 +288,75 @@ def main():
                 })
 
     # =========================================================================
-    # 4. SMD PAD CENTERED ORTHOGONAL ENTRY AUDIT
+    # 4. SMD PAD CENTERED ORTHOGONAL ENTRY & ZERO CORNER-SLICE AUDIT
     # =========================================================================
     non_orthogonal_pad_entries = []
+    seen_pad_entries = set()
     for p in smd_pads:
         if not p["net"]:
             continue
-        pw = p["maxX"] - p["minX"]
-        ph = p["maxY"] - p["minY"]
-        # Check segments touching this pad center or interior
+        pminx, pmaxx, pminy, pmaxy = p["minX"], p["maxX"], p["minY"], p["maxY"]
         for tr in tracks:
             if tr["net"] != p["net"] or tr["layer"] != p["layer"]:
                 continue
-            d1 = math.hypot(tr["x1"] - p["x"], tr["y1"] - p["y"])
-            d2 = math.hypot(tr["x2"] - p["x"], tr["y2"] - p["y"])
-            if d1 <= 0.12 or d2 <= 0.12:
-                ox, oy = (tr["x2"] - tr["x1"], tr["y2"] - tr["y1"]) if d1 <= 0.12 else (tr["x1"] - tr["x2"], tr["y1"] - tr["y2"])
-                slen = math.hypot(ox, oy)
-                if slen < 0.15:
-                    continue
-                # Angle to nearest horizontal or vertical axis (0 deg = orthogonal, 45 deg = diagonal!)
-                ang_hv = min(
-                    abs(math.degrees(math.atan2(abs(oy), abs(ox)))),
-                    abs(90.0 - math.degrees(math.atan2(abs(oy), abs(ox)))),
-                )
-                if ang_hv > 12.0:
-                    # Only flag elongated pads (SOIC/SOT/0603/1206) or diagonal > 20 deg leaving pad
-                    if (max(pw, ph) / max(0.1, min(pw, ph)) >= 1.15) or ang_hv > 20.0:
+            ox, oy = tr["x2"] - tr["x1"], tr["y2"] - tr["y1"]
+            slen = math.hypot(ox, oy)
+            if slen < 0.15:
+                continue
+            ang_hv = min(
+                abs(math.degrees(math.atan2(abs(oy), abs(ox)))),
+                abs(90.0 - math.degrees(math.atan2(abs(oy), abs(ox)))),
+            )
+            if ang_hv <= 12.0:
+                continue
+            d1_box = pt_to_rect_dist(tr["x1"], tr["y1"], pminx, pminy, pmaxx, pmaxy)
+            d2_box = pt_to_rect_dist(tr["x2"], tr["y2"], pminx, pminy, pmaxx, pmaxy)
+            # Ignore diagonal segments completely contained inside the pad copper bbox
+            if d1_box == 0.0 and d2_box == 0.0:
+                continue
+            crosses_pad_edge = (
+                (d1_box == 0.0) != (d2_box == 0.0)
+                or min(
+                    seg_to_seg_dist(tr["x1"], tr["y1"], tr["x2"], tr["y2"], pminx, pminy, pmaxx, pminy),
+                    seg_to_seg_dist(tr["x1"], tr["y1"], tr["x2"], tr["y2"], pmaxx, pminy, pmaxx, pmaxy),
+                    seg_to_seg_dist(tr["x1"], tr["y1"], tr["x2"], tr["y2"], pmaxx, pmaxy, pminx, pmaxy),
+                    seg_to_seg_dist(tr["x1"], tr["y1"], tr["x2"], tr["y2"], pminx, pmaxy, pminx, pminy),
+                ) <= 0.02
+            )
+            if crosses_pad_edge:
+                key = (p["desig"], p["pad"], tr["id"])
+                if key not in seen_pad_entries:
+                    seen_pad_entries.add(key)
+                    non_orthogonal_pad_entries.append({
+                        "pad": f"{p['desig']}.{p['pad']}", "net": p["net"], "layer": tr["layer"],
+                        "offAxisDeg": round(ang_hv, 1), "segLenMm": round(slen, 2),
+                        "pos": [round(p["x"], 2), round(p["y"], 2)],
+                        "reason": "diagonal_crosses_pad_edge",
+                    })
+                continue
+            # Catch bends occurring < 0.08 mm outside pad copper boundary when fed by a straight stub from that pad
+            near_pt = (tr["x1"], tr["y1"]) if d1_box <= d2_box else (tr["x2"], tr["y2"])
+            near_d = min(d1_box, d2_box)
+            if 0.0 < near_d < 0.08:
+                nx, ny = near_pt
+                k_near = (tr["net"], tr["layer"], pt_key(nx, ny))
+                inc = node_edges.get(k_near, [])
+                stub_into_pad = False
+                for oidx, _, _, _, (ex, ey) in inc:
+                    if tracks[oidx]["id"] == tr["id"]:
+                        continue
+                    if pt_to_rect_dist(ex, ey, pminx, pminy, pmaxx, pmaxy) == 0.0:
+                        stub_into_pad = True
+                        break
+                if stub_into_pad:
+                    key = (p["desig"], p["pad"], tr["id"])
+                    if key not in seen_pad_entries:
+                        seen_pad_entries.add(key)
                         non_orthogonal_pad_entries.append({
                             "pad": f"{p['desig']}.{p['pad']}", "net": p["net"], "layer": tr["layer"],
                             "offAxisDeg": round(ang_hv, 1), "segLenMm": round(slen, 2),
-                            "pos": [round(p["x"], 2), round(p["y"], 2)],
+                            "pos": [round(nx, 2), round(ny, 2)],
+                            "reason": f"bend_too_close_to_pad_edge_{round(near_d, 3)}mm",
                         })
 
     # =========================================================================
@@ -577,6 +620,125 @@ def main():
         if not (has_pour or has_fill) and long_thin > 0:
             thin_power_rails.append(rec)
 
+    # (F) Unused / non-functional vias (0 or 1 copper layer) + Ground stitching vias inventory (multi-layer pour-only GND vias)
+    unused_vias = []
+    gnd_stitching_vias = []
+    for v in vias:
+        vx, vy, vr, vnet = v["x"], v["y"], v["diaMm"] * 0.5, v["net"]
+        conn_layers = {}
+        for lay in (1, 2, 15, 16):
+            hits = []
+            for tr in tracks:
+                if tr["layer"] == lay and tr["net"] == vnet:
+                    if pt_to_seg_dist(vx, vy, tr["x1"], tr["y1"], tr["x2"], tr["y2"]) <= vr + tr["widthMm"] * 0.5 + 0.05:
+                        hits.append("TRK")
+                        break
+            for p in pads:
+                if p["net"] == vnet and (p["isTh"] or p["layer"] == lay):
+                    if pt_to_rect_dist(vx, vy, p["minX"], p["minY"], p["maxX"], p["maxY"]) <= vr + 0.05:
+                        hits.append("PAD")
+                        break
+            for fl in copper_fills:
+                if fl["layer"] == lay and fl.get("net") == vnet and fl.get("bbox"):
+                    b = fl["bbox"]
+                    if b["minX"] - vr <= vx <= b["maxX"] + vr and b["minY"] - vr <= vy <= b["maxY"] + vr:
+                        hits.append("FILL")
+                        break
+            for pr in pours:
+                if pr["layer"] == lay and pr.get("net") == vnet and pr.get("bbox"):
+                    b = pr["bbox"]
+                    if b["minX"] <= vx <= b["maxX"] and b["minY"] <= vy <= b["maxY"]:
+                        hits.append("POUR")
+                        break
+            if hits:
+                conn_layers[lay] = hits
+        if len(conn_layers) <= 1:
+            unused_vias.append({
+                "id": v["id"], "net": vnet, "pos": [round(vx, 2), round(vy, 2)],
+                "reason": "single_or_zero_layer", "layers": conn_layers,
+            })
+        elif vnet in gnd_nets and vnet != "GUARD":
+            # Intentional multi-layer GND plane stitching via: connects >=2 copper planes/pours/fills
+            # and is NOT directly attached to any same-net track/pad on any layer (pure plane stitching,
+            # including outer-layer ground pours after top/bottom pour is added).
+            plane_layers = []
+            plane_only = True
+            for lay, hits in conn_layers.items():
+                if "TRK" in hits or "PAD" in hits:
+                    plane_only = False
+                    break
+                if "POUR" in hits or "FILL" in hits:
+                    plane_layers.append(lay)
+            if plane_only and len(plane_layers) >= 2:
+                gnd_stitching_vias.append({
+                    "id": v["id"], "net": vnet, "pos": [round(vx, 2), round(vy, 2)],
+                    "layers": sorted(plane_layers),
+                })
+
+    # (H) Off-center SMD pad exit check (catches internal pad side-steps leaving off-center along the transverse pad axis)
+    off_center_pad_exits = []
+    seen_off_center = set()
+    for p in smd_pads:
+        if not p["net"]:
+            continue
+        pminx, pmaxx, pminy, pmaxy = p["minX"], p["maxX"], p["minY"], p["maxY"]
+        pw, ph = pmaxx - pminx, pmaxy - pminy
+        for tr in tracks:
+            if tr["net"] != p["net"] or tr["layer"] != p["layer"]:
+                continue
+            d1_box = pt_to_rect_dist(tr["x1"], tr["y1"], pminx, pminy, pmaxx, pmaxy)
+            d2_box = pt_to_rect_dist(tr["x2"], tr["y2"], pminx, pminy, pmaxx, pmaxy)
+            if (d1_box == 0.0) == (d2_box == 0.0):
+                continue  # doesn't cross from inside to outside
+            dx, dy = abs(tr["x2"] - tr["x1"]), abs(tr["y2"] - tr["y1"])
+            # Check transverse offset for orthogonal exits
+            if dx < 0.02 and dy > 0.05:  # vertical exit -> transverse offset is |x - p.x|
+                off = abs(tr["x1"] - p["x"])
+                if off > 0.12 and pw >= 0.45:
+                    key = (p["desig"], p["pad"], tr["id"])
+                    if key not in seen_off_center:
+                        seen_off_center.add(key)
+                        off_center_pad_exits.append({
+                            "pad": f"{p['desig']}.{p['pad']}", "net": p["net"], "layer": tr["layer"],
+                            "axis": "V", "offsetMm": round(off, 3), "pos": [round(tr["x1"], 2), round(p["y"], 2)],
+                        })
+            elif dy < 0.02 and dx > 0.05:  # horizontal exit -> transverse offset is |y - p.y|
+                off = abs(tr["y1"] - p["y"])
+                if off > 0.12 and ph >= 0.45:
+                    key = (p["desig"], p["pad"], tr["id"])
+                    if key not in seen_off_center:
+                        seen_off_center.add(key)
+                        off_center_pad_exits.append({
+                            "pad": f"{p['desig']}.{p['pad']}", "net": p["net"], "layer": tr["layer"],
+                            "axis": "H", "offsetMm": round(off, 3), "pos": [round(p["x"], 2), round(tr["y1"], 2)],
+                        })
+
+    # (G) Mid-trace width discontinuities (degree-2 vertices NOT at a via or pad where adjacent segments differ in width > 0.03 mm)
+    mid_trace_width_jumps = []
+    for (net, layer, pk), inc in node_edges.items():
+        if len(inc) != 2:
+            continue
+        t1 = tracks[inc[0][0]]
+        t2 = tracks[inc[1][0]]
+        if abs(t1["widthMm"] - t2["widthMm"]) <= 0.03:
+            continue
+        vx, vy = pk
+        at_via = any(v["net"] == net and math.hypot(v["x"] - vx, v["y"] - vy) <= v["diaMm"] * 0.5 + 0.08 for v in vias)
+        if at_via:
+            continue
+        at_pad = any(
+            p["net"] == net and (p["isTh"] or p["layer"] == layer)
+            and pt_to_rect_dist(vx, vy, p["minX"], p["minY"], p["maxX"], p["maxY"]) <= 0.10
+            for p in pads
+        )
+        if at_pad:
+            continue
+        mid_trace_width_jumps.append({
+            "net": net, "layer": layer,
+            "pos": [round(vx, 2), round(vy, 2)],
+            "widthsMm": sorted([round(t1["widthMm"], 2), round(t2["widthMm"], 2)]),
+        })
+
     # =========================================================================
     # 6. REFERENCE PLANE SPLIT-CROSSING AUDIT (L1 / L3 OVER L2 POURS)
     # =========================================================================
@@ -658,9 +820,12 @@ def main():
                     if d < min_board[0]:
                         min_board = rec
 
-        # Also check pad-to-pad between nets_a and nets_b
+        # Also check pad-to-pad, track-to-pad, and via-to-{track,pad,via} between nets_a and nets_b
         pads_a = [p for p in pads if p["net"] in nets_a]
         pads_b = [p for p in pads if p["net"] in nets_b]
+        vias_a = [v for v in vias if v["net"] in nets_a]
+        vias_b = [v for v in vias if v["net"] in nets_b]
+
         for pa in pads_a:
             for pb in pads_b:
                 if not pa["isTh"] and not pb["isTh"] and pa["layer"] != pb["layer"]:
@@ -676,6 +841,48 @@ def main():
                 else:
                     if d < min_board[0]:
                         min_board = rec
+
+        for tr_list, p_list in ((segs_a, pads_b), (segs_b, pads_a)):
+            for tr in tr_list:
+                for p in p_list:
+                    if not p["isTh"] and p["layer"] != tr["layer"]:
+                        continue
+                    d = seg_to_rect_dist(tr["x1"], tr["y1"], tr["x2"], tr["y2"], p["minX"], p["minY"], p["maxX"], p["maxY"]) - tr["widthMm"] * 0.5
+                    in_excl = False
+                    if p["desig"] in excl_comps:
+                        for ep in pads:
+                            if ep["desig"] == p["desig"] and ep["net"] == tr["net"]:
+                                if pt_to_seg_dist(ep["x"], ep["y"], tr["x1"], tr["y1"], tr["x2"], tr["y2"]) < 1.2:
+                                    in_excl = True
+                                    break
+                    rec = (d, f"TRK L{tr['layer']} {tr['net']}({tr['x1']},{tr['y1']}) <-> PAD {p['desig']}.{p['pad']}({p['net']})")
+                    if in_excl:
+                        if d < min_pkg[0]:
+                            min_pkg = rec
+                    else:
+                        if d < min_board[0]:
+                            min_board = rec
+
+        for v_list, p_list in ((vias_a, pads_b), (vias_b, pads_a)):
+            for v in v_list:
+                for p in p_list:
+                    d = pt_to_rect_dist(v["x"], v["y"], p["minX"], p["minY"], p["maxX"], p["maxY"]) - v["diaMm"] * 0.5
+                    rec = (d, f"VIA {v['net']}({v['x']},{v['y']}) <-> PAD {p['desig']}.{p['pad']}({p['net']})")
+                    if d < min_board[0]:
+                        min_board = rec
+        for v_list, tr_list in ((vias_a, segs_b), (vias_b, segs_a)):
+            for v in v_list:
+                for tr in tr_list:
+                    d = pt_to_seg_dist(v["x"], v["y"], tr["x1"], tr["y1"], tr["x2"], tr["y2"]) - v["diaMm"] * 0.5 - tr["widthMm"] * 0.5
+                    rec = (d, f"VIA {v['net']}({v['x']},{v['y']}) <-> TRK L{tr['layer']} {tr['net']}({tr['x1']},{tr['y1']})")
+                    if d < min_board[0]:
+                        min_board = rec
+        for va in vias_a:
+            for vb in vias_b:
+                d = math.hypot(va["x"] - vb["x"], va["y"] - vb["y"]) - (va["diaMm"] + vb["diaMm"]) * 0.5
+                rec = (d, f"VIA {va['net']}({va['x']},{va['y']}) <-> VIA {vb['net']}({vb['x']},{vb['y']})")
+                if d < min_board[0]:
+                    min_board = rec
 
         domain_checks.append({
             "name": name,
@@ -726,6 +933,10 @@ def main():
             "mergeableDoubleBendsCount": len(mergeable_double_bends),
             "longSecondaryBridgesCount": len(long_secondary_bridges),
             "thinUnpouredPowerRailsCount": len(thin_power_rails),
+            "unusedViasCount": len(unused_vias),
+            "gndStitchingViasCount": len(gnd_stitching_vias),
+            "midTraceWidthJumpsCount": len(mid_trace_width_jumps),
+            "offCenterPadExitsCount": len(off_center_pad_exits),
         },
         "details": {
             "widthViolations": width_violations,
@@ -747,6 +958,10 @@ def main():
             "mergeableDoubleBends": mergeable_double_bends,
             "longSecondaryBridges": long_secondary_bridges,
             "powerRailAudit": power_rail_audit,
+            "unusedVias": unused_vias,
+            "gndStitchingVias": gnd_stitching_vias,
+            "midTraceWidthJumps": mid_trace_width_jumps,
+            "offCenterPadExits": off_center_pad_exits,
         },
     }
 
@@ -816,6 +1031,16 @@ def main():
     for x in power_rail_audit:
         tag = "FILL+P" if (x["hasCopperFill"] and x["hasCopperPour"]) else ("FILL" if x["hasCopperFill"] else ("POURED" if x["hasCopperPour"] else ("THIN!" if x["longThinSegsLt050"] > 0 else "WIDE")))
         print(f"      PWR[{tag:6s}]: {x['net']:14s} minW={x['minWidthMm']:.2f} medW={x['medianWidthMm']:.2f} totLen={x['totalLenMm']:6.1f}mm longThin={x['longThinSegsLt050']}")
+    print(f"  Unused / non-functional vias:          {c['unusedViasCount']}")
+    for x in unused_vias[:12]:
+        print(f"      UVIA:  {x['net']:14s} {x['id']} @ {x['pos']} reason={x['reason']} layers={x['layers']}")
+    print(f"  GND plane stitching vias (multi-layer):{c['gndStitchingViasCount']}")
+    print(f"  Mid-trace width discontinuities:       {c['midTraceWidthJumpsCount']}")
+    for x in mid_trace_width_jumps[:15]:
+        print(f"      WJMP:  {x['net']:14s} L{x['layer']} @ {x['pos']} widths={x['widthsMm']}")
+    print(f"  Off-center SMD pad exits (>0.12mm):    {c['offCenterPadExitsCount']}")
+    for x in off_center_pad_exits[:15]:
+        print(f"      OFFC:  {x['pad']:8s}({x['net']}) L{x['layer']} axis={x['axis']} off={x['offsetMm']}mm @ {x['pos']}")
 
     hard_fails = (
         len(width_violations) + len(via_size_violations) + len(via_in_smd_pad)

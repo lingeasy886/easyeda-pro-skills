@@ -182,7 +182,8 @@ for (const c of comps) {
     const minY = bbox ? r3(bbox.minY) : Number((py - 0.4).toFixed(3));
     const maxY = bbox ? r3(bbox.maxY) : Number((py + 0.4).toFixed(3));
     const hole = p.getState_Hole?.();
-    const holeMm = Array.isArray(hole) && typeof hole[1] === 'number' ? r3(hole[1]) : 0;
+    // getAllPinsByPrimitiveId returns hole[1] in 10-mil units (unlike standalone pcb_PrimitivePad.getAll() which returns 1-mil units)
+    const holeMm = Array.isArray(hole) && typeof hole[1] === 'number' ? r3(hole[1] * 10) : 0;
     pads.push({
       id: pid,
       desig,
