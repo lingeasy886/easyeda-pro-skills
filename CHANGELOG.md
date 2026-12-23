@@ -5,6 +5,24 @@ All notable changes to **easyeda-pro-skills** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-23
+
+### Added
+- **`jlceda-pro-pcb` skill expansion** (`v0.2.0`): end-to-end PCB workflow covering board outline and mounting, constrained functional layout, routing craftsmanship, power/ground pours, silkscreen, verification, and independent read-only review.
+- **Silkscreen design rules** (`skills/jlceda-pro-pcb/references/silkscreen_rules.md`): conventional vs high-precision character process limits, pad/mask/via/edge clearances, 0°/90° direction discipline, connector/plug signal and power-polarity labelling requirements, leader rules, and delivery checklist.
+- **Stitching, return and thermal via guideline** (`skills/jlceda-pro-pcb/references/stitching_vias_and_thermal.md`): functional classification and placement scenarios for ground stitching, signal return, shielding/via fence, connector/SMA/crystal/edge/mounting-hole grounding, DCDC/LDO thermal arrays, high-current via clusters, anti-overstitching and isolation exclusions, with public references.
+- **Schematic workflow enhancements**: visually confirmed change-intent preview gate, holistic schematic aesthetics, tiered confirmation, optional simulation/verification workflow, and independent review guidance.
+- **Expanded PCB audit and snapshot tooling**:
+  - `export_pcb_routing_snapshot.js` now exports component footprint/layer metadata for passive and routing checks.
+  - `audit_routing_quality.py` adds signal-net width consistency (`signalWidthVariationsCount`), same-side trace-under-`≤0402` R/C detection (`trackUnderSmallPassiveCount`), local meander/backtracking review (`localMeanderPairsCount`), stitching density/nearest-neighbor/return-via statistics, optional thermal-zone checks, power-layer routing share, and long outer-ground-trace review.
+  - New routing craftsmanship, routing-order, copper/ground-strategy, and independent review gate rules.
+- **Repository maintenance policy** (`AGENTS.md`, README section, skill SKILL.md notes): skills and scripts must remain generic and project-agnostic; project-specific identifiers, net/rule/layer names, coordinates, designators, and scratch paths are prohibited and must be supplied through `--spec`/parameters/input files.
+
+### Changed
+- Generalized skill examples and script defaults across schematic and PCB skills: removed project-specific UUIDs, board/product names, net/rule/layer names, exact region coordinates, and project-bound designator examples.
+- Clarified online optimization and routing order: signals and critical return paths first; power rails and power ground last; power primarily on the configured power layer (signal layer), ground through inner ground plane/vias for minimum return loops.
+- Added no-redundant outer ground trace rule: delete long ground traces whose endpoints already reach the same-net plane/vias and replace with short fanout + vias/pour.
+
 ## [0.1.0] - 2026-12-15
 
 ### Added
@@ -21,4 +39,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **One-Click Global Installer** (`install.sh`): Installs all skills into Antigravity (`~/.gemini/config/skills` & T3 Antigravity config), `.agents/skills`, Codex, and Claude Code.
 - **Reference Showcase**: 4-sheet UVLED Driver official vector PNG exports and native title-block LOGO replacement preview in `README.md`.
 
+[0.2.0]: https://github.com/lingeasy886/easyeda-pro-skills/releases/tag/v0.2.0
 [0.1.0]: https://github.com/lingeasy886/easyeda-pro-skills/releases/tag/v0.1.0
