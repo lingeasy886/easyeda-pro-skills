@@ -59,7 +59,7 @@ The `replaceTitleBlockLogo()` helper natively replaces EasyEDA Pro's built-in ti
 | :--- | :---: | :--- |
 | [`jlceda-pro-schematic`](./skills/jlceda-pro-schematic/SKILL.md) | ✅ Ready | 8-stage schematic design workflow with visually confirmed change intent (interactive HTML/SVG or image) and execution approval · minimum-change drawing revisions · engineering and visual checks · multi-sheet Index & Block Diagram helpers · real-time LCSC SMT stock audit · native `replaceTitleBlockLogo()` & auto-aspect `placeLogo()` · DRC/netlist/geometry/PNG checks · independent reviewer subagent |
 | [`jlceda-pro-pcb`](./skills/jlceda-pro-pcb/SKILL.md) | 🧪 Preview | Drawing-first board outline and mounting · official footprints · layout, routing, pours and silkscreen · DRC, ratlines and Protel2 / flying-probe comparison |
-| `easyeda-pro-bom-dfm` | 🚧 Planned | LCSC Basic-part substitution, SMT feeder-change cost optimization, one-click BOM / CPL / Gerber verification & release packaging |
+| [`easyeda-pro-bom-dfm`](./skills/easyeda-pro-bom-dfm/SKILL.md) | ✅ Ready | LCSC Basic-part substitution with explicit approval & locked-part guards · MOQ / stock-aware SMT feeder-change cost optimization · one-click BOM / CPL / Gerber / DRC / approved-plan verification · immutable release packaging with manifest & SHA-256 |
 
 ---
 
@@ -91,27 +91,42 @@ easyeda-pro-skills/
     │       ├── jlceda_common_helpers.js         # Reusable schematic builder helpers (bypassCap, gndSide, netLbl, markNoConnect, drawTable, drawBlockNode, placeLogo, replaceTitleBlockLogo)
     │       ├── verify_and_export.js             # Project-agnostic DRC, netlist, BOM, geometry scan & official PNG ZIP exporter
     │       └── audit_schematic.py               # Automated Quality Gate auditor (DRC / netlist / body-cross / parallel / LCSC stock)
-    └── jlceda-pro-pcb/
-        ├── SKILL.md                             # General PCB layout and review workflow
+    ├── jlceda-pro-pcb/
+    │   ├── SKILL.md                             # General PCB layout and review workflow
+    │   ├── references/
+    │   │   ├── pcb_standards_and_rules.md       # Source references, mechanics, fabrication and electrical constraints
+    │   │   ├── design_rules_workflow.md         # Full-net rule design, fab baseline, impedance calculation, confirmation and delta changes
+    │   │   ├── impedance_calculation.md         # Signal classification, target-impedance sources, candidates and post-route checks
+    │   │   ├── impedance_sources.md             # Standard/version register and applicability for interface impedance targets
+    │   │   ├── high_speed_layout_practices.md   # Guard traces, return vias, differential symmetry, stubs and RF layout options
+    │   │   ├── functional_layout.md             # Functional clustering, routing channels, critical-path placement and layer direction
+    │   │   ├── layout_preview_and_confirmation.md # Visual layout-strategy review gate before placement commits or routing
+    │   │   ├── simulation_and_si_workflow.md    # Built-in SPICE limits, PCB constraint checks and external post-layout SI workflow
+    │   │   ├── simulation_tool_installation.md  # Open-source/free tool selection, installation and Gerber-based SI setup
+    │   │   ├── jlc_fabrication_reference.md     # Offline JLCPCB stackup/fabrication snapshot, calculator inputs and official URLs
+    │   │   ├── low_leakage.md                   # Optional high-impedance design notes
+    │   │   ├── pcb_aesthetics_and_layout.md     # Alignment and assembly legends
+    │   │   └── jlceda_pro_pcb_api_pitfalls.md   # Verified CLI conventions and failure modes
+    │   └── scripts/
+    │       ├── jlceda_pcb_helpers.js            # Millimeter layout helpers and command groups
+    │       ├── verify_pcb.js                    # Active PCB DRC, ratlines, component pads and DFM availability
+    │       ├── compare_pcb_nets.py              # Protel2, PCB and optional flying-probe comparison
+    │       └── check_simulation_tools.sh        # Read-only check of local SPICE/openEMS simulation tool prerequisites
+    └── easyeda-pro-bom-dfm/
+        ├── SKILL.md                             # Substitution, feeder-change cost, verification and release workflow
         ├── references/
-        │   ├── pcb_standards_and_rules.md       # Source references, mechanics, fabrication and electrical constraints
-        │   ├── design_rules_workflow.md         # Full-net rule design, fab baseline, impedance calculation, confirmation and delta changes
-        │   ├── impedance_calculation.md         # Signal classification, target-impedance sources, candidates and post-route checks
-        │   ├── impedance_sources.md             # Standard/version register and applicability for interface impedance targets
-        │   ├── high_speed_layout_practices.md   # Guard traces, return vias, differential symmetry, stubs and RF layout options
-        │   ├── functional_layout.md             # Functional clustering, routing channels, critical-path placement and layer direction
-        │   ├── layout_preview_and_confirmation.md # Visual layout-strategy review gate before placement commits or routing
-        │   ├── simulation_and_si_workflow.md    # Built-in SPICE limits, PCB constraint checks and external post-layout SI workflow
-        │   ├── simulation_tool_installation.md  # Open-source/free tool selection, installation and Gerber-based SI setup
-        │   ├── jlc_fabrication_reference.md     # Offline JLCPCB stackup/fabrication snapshot, calculator inputs and official URLs
-        │   ├── low_leakage.md                   # Optional high-impedance design notes
-        │   ├── pcb_aesthetics_and_layout.md     # Alignment and assembly legends
-        │   └── jlceda_pro_pcb_api_pitfalls.md   # Verified CLI conventions and failure modes
+        │   ├── spec_and_candidates.md           # Complete spec JSON and candidate pool formats
+        │   ├── substitution_policy.md           # Compatibility rules, protected categories, locks and approval protocol
+        │   ├── feeder_change_cost_model.md      # Feeder / Extended-part / MOQ cost model and solver notes
+        │   ├── manufacturing_checks.md          # BOM / CPL / Gerber / DRC / stock / approval gates
+        │   ├── release_package_spec.md          # Release tree, manifest, checksums and handoff checklist
+        │   └── jlceda_bom_dfm_api_notes.md      # Verified JLCEDA Pro BOM/CPL/Gerber and LCSC API notes
         └── scripts/
-            ├── jlceda_pcb_helpers.js            # Millimeter layout helpers and command groups
-            ├── verify_pcb.js                    # Active PCB DRC, ratlines, component pads and DFM availability
-            ├── compare_pcb_nets.py              # Protel2, PCB and optional flying-probe comparison
-            └── check_simulation_tools.sh        # Read-only check of local SPICE/openEMS simulation tool prerequisites
+            ├── bom_dfm.py                       # queries / search / plan / approve / collect / verify / package / release
+            ├── export_manufacturing.js          # Read-only PCB snapshot + native BOM/CPL/Gerber exporter
+            ├── search_candidates.js             # Read-only JLCEDA library candidate search
+            ├── bomdfm_lib/                      # Planning, costing, LCSC client, verification, packaging
+            └── tests/test_bom_dfm.py            # Synthetic unit and integration tests
 ```
 
 ---
@@ -137,7 +152,7 @@ chmod +x install.sh
 
 ```bash
 mkdir -p /path/to/your-hardware-project/.agents/skills
-cp -R skills/jlceda-pro-schematic skills/jlceda-pro-pcb /path/to/your-hardware-project/.agents/skills/
+cp -R skills/jlceda-pro-schematic skills/jlceda-pro-pcb skills/easyeda-pro-bom-dfm /path/to/your-hardware-project/.agents/skills/
 ```
 
 ---
@@ -152,6 +167,7 @@ Once installed, simply instruct your AI coding agent while your EasyEDA Pro proj
 - *"在当前打开的嘉立创 EDA 工程中按规范精修原理图：消除导线穿器件本体、补全未使用引脚非连接标识、对齐分区框与网络标签，并导出官方高清 PNG 做全量门禁校验。"*
 - *"将我们团队的透明 LOGO（`eda/assets/logo.png`）原生替换进当前工程的标题栏图框，不要遮盖叠加也不要拉伸变形。"*
 - *"在嘉立创 EDA 专业版中布局当前 PCB。先查工程内的结构图，保留立创官方封装，按信号和回流路径安排接口，并核对制造层。"*
+- *"对当前工程做一次 SMT 降本评审：在保持参数不降级、锁定料不变的前提下优先 LCSC Basic 替代料，结合现有产线飞达状态和 MOQ 优化换线成本；先出可审阅方案，经我确认后再改，最后做 BOM / CPL / Gerber 一键核验和发布打包。"*
 
 ### 2. Verify the active PCB / 核对当前 PCB
 

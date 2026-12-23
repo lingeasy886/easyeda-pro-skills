@@ -5,6 +5,13 @@ All notable changes to **easyeda-pro-skills** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **`easyeda-pro-bom-dfm` skill** (`v0.1.0`): LCSC Basic-part substitution proposal workflow with explicit human approval and locked/protected-part guards; MOQ/stock-aware SMT feeder-change and Extended-part cost optimization; read-only PCB manufacturing snapshot export; one-click BOM / CPL / Gerber / DRC / stock / approved-plan verification; immutable release packaging with canonical BOM/CPL, native exports, manifest, SHA-256 checksums and offline reports.
+- **BOM/DFM tooling**: `scripts/bom_dfm.py` (`queries|search|plan|approve|collect|verify|package|release`), `export_manufacturing.js`, `search_candidates.js`, and stdlib-only `bomdfm_lib` modules plus synthetic tests.
+- **Reference set**: spec/candidate input formats, substitution policy and approval gates, feeder-change cost model, BOM/CPL/Gerber verification rules, release package specification, and JLCEDA Pro BOM/DFM/LCSC API notes.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added
