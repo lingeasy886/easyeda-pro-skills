@@ -17,10 +17,16 @@ Reads a live canvas snapshot exported by `export_pcb_routing_snapshot.js` and ch
   6. Stitching / return / thermal via inventory: per-net counts, nearest-neighbor spacing,
      signal-via-to-nearest-ground-via proximity and optional spec `stitchingZones` checks
   7. Signal-net trace width consistency (`signalWidthVariationsCount`), same-side routing under
-     <=0402 R/C bodies (`trackUnderSmallPassiveCount`), and local meander / opposed return pairs
-     (`localMeanderPairsCount`)
+     <=0402 R/C bodies (`trackUnderSmallPassiveCount`), 0603/0805 same-side under-body review
+     candidates (`trackUnderMediumPassiveCount`), local meander / opposed return pairs
+     (`localMeanderPairsCount`), and track joint continuity (`brokenTrackJointsCount`:
+     collinear-offset butt joints, subtle kinks and dangling near-miss gaps)
   8. Power/ground layer strategy summary (`powerRoutingSummary`): power-layer track share,
      ground track length by layer, and long outer-layer ground trace review candidates
+  9. Optional differential-pair checks (`differentialPairChecks`) when `--spec` provides
+     `differentialPairs` entries with `positive`/`negative` nets and optional `maxSkewMm`,
+     `maxViaCountDiff`, `minParallelPct` thresholds: reports per-net length, skew, via counts,
+     layer sets and parallel-coupling percentage.
 
 Usage:
   python3 audit_routing_quality.py snapshot.json [--spec domain_spec.json] [--out report.json]
@@ -877,15 +883,17 @@ def main():
     # Uses exported component footprint metadata; flags any track copper that enters the component
     # body rectangle on the same side while outside the component's own pads.
     track_under_small_passives = []
+    track_under_medium_passives = []
     comps_meta = snap.get("components") or []
-    passive_nominal_mm = {"01005": (0.4, 0.2), "0201": (0.6, 0.3), "0402": (1.0, 0.5)}
+    passive_nominal_mm = {"01005": (0.4, 0.2), "0201": (0.6, 0.3), "0402": (1.0, 0.5), "0603": (1.6, 0.8), "0805": (2.0, 1.25)}
     if comps_meta:
         for comp in comps_meta:
             ref = comp.get("desig", "")
             fp = (comp.get("footprint") or "")
-            m = re.search(r"(01005|0201|0402)", fp)
+            m = re.search(r"(01005|0201|0402|0603|0805)", fp)
             if not m or not ref.startswith(("R", "C")):
                 continue
+            passive_size = m.group(1)
             layer = comp.get("layer", 1)
             cpads = [p for p in pads if p.get("desig") == ref and not p.get("isTh") and p.get("layer") == layer]
             if len(cpads) != 2:
@@ -956,16 +964,21 @@ def main():
                             first_under = [round(px, 2), round(py, 2)]
                         under_len += span / steps
                 if under_len > 0.04:
-                    track_under_small_passives.append({
+                    rec = {
                         "component": ref,
                         "footprint": fp,
+                        "passiveSize": passive_size,
                         "layer": layer,
                         "net": tr["net"],
                         "trackId": tr["id"],
                         "underLenMm": round(under_len, 2),
                         "pos": first_under or [tr["x1"], tr["y1"]],
                         "track": [[tr["x1"], tr["y1"]], [tr["x2"], tr["y2"]]],
-                    })
+                    }
+                    if passive_size in ("0603", "0805"):
+                        track_under_medium_passives.append(rec)
+                    else:
+                        track_under_small_passives.append(rec)
     track_under_small_passive_available = bool(comps_meta)
 
     # (G4) Local meander / back-and-forth audit: opposed parallel return pairs on same net/layer
@@ -1004,6 +1017,193 @@ def main():
                         "seg1": [[a["x1"], a["y1"]], [a["x2"], a["y2"]]],
                         "seg2": [[b["x1"], b["y1"]], [b["x2"], b["y2"]]],
                     })
+
+    # (G5) Track joint continuity / apparent-break audit:
+    #  - collinear same-net same-layer segments laterally offset (0.015-0.35 mm) and
+    #    overlapping/butting without pad/via/connecting segment (round-cap bulge / notch)
+    #  - degree-2 subtle kinks (path deviates 1-12 deg from straight => visible step/bump)
+    #  - dangling endpoint with small near-miss gap to another same-net-layer segment
+    broken_track_joints = []
+
+    def _joint_near_via(net, x, y, tol=0.05):
+        return any(v["net"] == net and math.hypot(v["x"] - x, v["y"] - y) <= v["diaMm"] * 0.5 + tol for v in vias)
+
+    def _joint_near_pad(net, layer, x, y, tol=0.05):
+        return any(
+            p["net"] == net and (p["isTh"] or p["layer"] == layer)
+            and p["minX"] - tol <= x <= p["maxX"] + tol and p["minY"] - tol <= y <= p["maxY"] + tol
+            for p in pads
+        )
+
+    for (net, layer), slist in segs_by_nl.items():
+        ts = [tr for _, tr in slist]
+        endpoint_ids = collections.defaultdict(set)
+        for tr in ts:
+            endpoint_ids[(round(tr["x1"], 2), round(tr["y1"], 2))].add(tr["id"])
+            endpoint_ids[(round(tr["x2"], 2), round(tr["y2"], 2))].add(tr["id"])
+        # A) collinear offset overlap/butt joints
+        for i in range(len(ts)):
+            a = ts[i]
+            al = math.hypot(a["x2"] - a["x1"], a["y2"] - a["y1"])
+            if al < 0.05:
+                continue
+            ux, uy = (a["x2"] - a["x1"]) / al, (a["y2"] - a["y1"]) / al
+            for j in range(i + 1, len(ts)):
+                b = ts[j]
+                bl = math.hypot(b["x2"] - b["x1"], b["y2"] - b["y1"])
+                if bl < 0.05:
+                    continue
+                vx, vy = (b["x2"] - b["x1"]) / bl, (b["y2"] - b["y1"]) / bl
+                if abs(ux * vx + uy * vy) < 0.94:
+                    continue
+                lat = max(
+                    abs((b["x1"] - a["x1"]) * (-uy) + (b["y1"] - a["y1"]) * ux),
+                    abs((b["x2"] - a["x1"]) * (-uy) + (b["y2"] - a["y1"]) * ux),
+                )
+                if not (0.015 < lat < 0.35):
+                    continue
+                p1 = (b["x1"] - a["x1"]) * ux + (b["y1"] - a["y1"]) * uy
+                p2 = (b["x2"] - a["x1"]) * ux + (b["y2"] - a["y1"]) * uy
+                lo, hi = min(p1, p2), max(p1, p2)
+                longitudinal_overlap = min(al, hi) - max(0.0, lo)
+                pts_a = [(a["x1"], a["y1"]), (a["x2"], a["y2"])]
+                pts_b = [(b["x1"], b["y1"]), (b["x2"], b["y2"])]
+                dd, p, q = min(
+                    ((math.hypot(pa[0] - pb[0], pa[1] - pb[1]), pa, pb) for pa in pts_a for pb in pts_b),
+                    key=lambda it: it[0],
+                )
+                if not (longitudinal_overlap > -0.15 or dd <= 0.15):
+                    continue
+                if dd <= 0.02:
+                    continue
+                # skip if another segment bridges the nearest endpoints (normal 45-deg jog/chamfer)
+                def _other_endpoint_there(x, y):
+                    return any(
+                        t["id"] not in (a["id"], b["id"]) and (
+                            math.hypot(t["x1"] - x, t["y1"] - y) <= 0.02
+                            or math.hypot(t["x2"] - x, t["y2"] - y) <= 0.02
+                        )
+                        for t in ts
+                    )
+                if _other_endpoint_there(*p) or _other_endpoint_there(*q):
+                    continue
+                if (_joint_near_via(net, p[0], p[1]) or _joint_near_via(net, q[0], q[1])
+                        or _joint_near_pad(net, layer, p[0], p[1]) or _joint_near_pad(net, layer, q[0], q[1])):
+                    continue
+                broken_track_joints.append({
+                    "type": "collinear_offset_butt_joint",
+                    "net": net, "layer": layer, "lateralOffsetMm": round(lat, 3),
+                    "endpointGapMm": round(dd, 3),
+                    "widthsMm": [round(a["widthMm"], 2), round(b["widthMm"], 2)],
+                    "pos": [round((p[0] + q[0]) * 0.5, 2), round((p[1] + q[1]) * 0.5, 2)],
+                    "seg1": [[a["x1"], a["y1"]], [a["x2"], a["y2"]]],
+                    "seg2": [[b["x1"], b["y1"]], [b["x2"], b["y2"]]],
+                })
+        # B) subtle kink at a degree-2 shared vertex (non-pad, non-via)
+        for (n2, ly2, pk), inc in node_edges.items():
+            if n2 != net or ly2 != layer or len(inc) != 2:
+                continue
+            _, vx1, vy1, l1, _ = inc[0]
+            _, vx2, vy2, l2, _ = inc[1]
+            ang = angle_deg(vx1, vy1, vx2, vy2)
+            if 168.0 < ang < 179.0 and min(l1, l2) > 0.30:
+                x, y = pk
+                if _joint_near_via(net, x, y) or _joint_near_pad(net, layer, x, y):
+                    continue
+                broken_track_joints.append({
+                    "type": "subtle_track_kink",
+                    "net": net, "layer": layer, "angleDeg": round(ang, 1),
+                    "lensMm": [round(l1, 2), round(l2, 2)],
+                    "pos": [round(x, 2), round(y, 2)],
+                })
+        # C) dangling endpoint with small near-miss gap (not at pad/via)
+        for tr in ts:
+            for (x, y) in ((tr["x1"], tr["y1"]), (tr["x2"], tr["y2"])):
+                if len(endpoint_ids[(round(x, 2), round(y, 2))]) > 1:
+                    continue
+                if _joint_near_via(net, x, y) or _joint_near_pad(net, layer, x, y):
+                    continue
+                best = None
+                for ot in ts:
+                    if ot["id"] == tr["id"]:
+                        continue
+                    d = pt_to_seg_dist(x, y, ot["x1"], ot["y1"], ot["x2"], ot["y2"])
+                    if d <= 0.015:
+                        best = None
+                        break
+                    if best is None or d < best[0]:
+                        best = (d, ot)
+                if best and 0.015 < best[0] < 0.35:
+                    broken_track_joints.append({
+                        "type": "dangling_near_miss_gap",
+                        "net": net, "layer": layer, "gapToCenterlineMm": round(best[0], 3),
+                        "endpoint": [round(x, 2), round(y, 2)],
+                        "otherSeg": [[best[1]["x1"], best[1]["y1"]], [best[1]["x2"], best[1]["y2"]]],
+                    })
+
+    # (G6) Optional differential-pair audit from spec `differentialPairs`
+    differential_pair_checks = []
+    for pair in spec.get("differentialPairs", []):
+        pname = pair.get("name") or f"{pair.get('positive', 'P')}/{pair.get('negative', 'N')}"
+        pnet, nnet = pair.get("positive"), pair.get("negative")
+        ptracks = tracks_by_net.get(pnet, [])
+        ntracks = tracks_by_net.get(nnet, [])
+        plen = sum(math.hypot(t["x2"] - t["x1"], t["y2"] - t["y1"]) for t in ptracks)
+        nlen = sum(math.hypot(t["x2"] - t["x1"], t["y2"] - t["y1"]) for t in ntracks)
+        skew = abs(plen - nlen)
+        pvias = vias_by_net.get(pnet, 0)
+        nvias = vias_by_net.get(nnet, 0)
+        players = sorted({t["layer"] for t in ptracks})
+        nlayers = sorted({t["layer"] for t in ntracks})
+        max_pair_gap = float(pair.get("maxPairGapMm", 1.5))
+        same_layers = players == nlayers
+        p_paired = 0.0
+        for a in ptracks:
+            al = math.hypot(a["x2"] - a["x1"], a["y2"] - a["y1"])
+            if al < 0.05:
+                continue
+            ux, uy = (a["x2"] - a["x1"]) / al, (a["y2"] - a["y1"]) / al
+            best_ov = 0.0
+            for b in ntracks:
+                if b["layer"] != a["layer"]:
+                    continue
+                bl = math.hypot(b["x2"] - b["x1"], b["y2"] - b["y1"])
+                if bl < 0.05:
+                    continue
+                vx, vy = (b["x2"] - b["x1"]) / bl, (b["y2"] - b["y1"]) / bl
+                if abs(ux * vx + uy * vy) < 0.94:
+                    continue
+                lat = max(
+                    abs((b["x1"] - a["x1"]) * (-uy) + (b["y1"] - a["y1"]) * ux),
+                    abs((b["x2"] - a["x1"]) * (-uy) + (b["y2"] - a["y1"]) * ux),
+                )
+                if lat > max_pair_gap:
+                    continue
+                bp1 = (b["x1"] - a["x1"]) * ux + (b["y1"] - a["y1"]) * uy
+                bp2 = (b["x2"] - a["x1"]) * ux + (b["y2"] - a["y1"]) * uy
+                ov = min(al, max(bp1, bp2)) - max(0.0, min(bp1, bp2))
+                if ov > best_ov:
+                    best_ov = ov
+            p_paired += max(0.0, min(al, best_ov))
+        paired_pct = round(100.0 * p_paired / plen, 1) if plen > 0 else 0.0
+        thresholds = {}
+        passed = same_layers
+        if "maxSkewMm" in pair:
+            thresholds["maxSkewMm"] = pair["maxSkewMm"]
+            passed = passed and skew <= float(pair["maxSkewMm"]) + 1e-6
+        if "maxViaCountDiff" in pair:
+            thresholds["maxViaCountDiff"] = pair["maxViaCountDiff"]
+            passed = passed and abs(pvias - nvias) <= int(pair["maxViaCountDiff"])
+        if "minParallelPct" in pair:
+            thresholds["minParallelPct"] = pair["minParallelPct"]
+            passed = passed and paired_pct >= float(pair["minParallelPct"])
+        differential_pair_checks.append({
+            "name": pname, "positive": pnet, "negative": nnet,
+            "positiveLenMm": round(plen, 2), "negativeLenMm": round(nlen, 2),
+            "skewMm": round(skew, 3), "positiveVias": pvias, "negativeVias": nvias,
+            "positiveLayers": players, "negativeLayers": nlayers, "sameLayers": same_layers,
+            "pairedParallelPct": paired_pct, "thresholds": thresholds, "passed": passed,
+        })
 
     # =========================================================================
     # 5C. POWER / GROUND LAYER STRATEGY & OUTER GROUND TRACE REVIEW
@@ -1275,7 +1475,10 @@ def main():
             "signalWidthVariationsCount": len(signal_width_variations),
             "trackUnderSmallPassiveCount": len(track_under_small_passives),
             "trackUnderSmallPassiveCheckAvailable": track_under_small_passive_available,
+            "trackUnderMediumPassiveCount": len(track_under_medium_passives),
+            "brokenTrackJointsCount": len(broken_track_joints),
             "localMeanderPairsCount": len(local_meander_pairs),
+            "differentialPairViolationsCount": sum(1 for d in differential_pair_checks if not d["passed"]),
             "powerLayerTrackSharePct": power_routing_summary["powerLayerTrackSharePct"],
             "outerGroundLongTracksCount": len(outer_ground_long_tracks),
             "outerGroundPourCandidatesCount": len(outer_ground_pour_candidates),
@@ -1306,6 +1509,9 @@ def main():
             "midTraceWidthJumps": mid_trace_width_jumps,
             "signalWidthVariations": signal_width_variations,
             "trackUnderSmallPassives": track_under_small_passives,
+            "trackUnderMediumPassives": track_under_medium_passives,
+            "brokenTrackJoints": broken_track_joints,
+            "differentialPairChecks": differential_pair_checks,
             "localMeanderPairs": local_meander_pairs,
             "powerRoutingSummary": power_routing_summary,
             "offCenterPadExits": off_center_pad_exits,
@@ -1401,6 +1607,23 @@ def main():
         print("  Trace under <=0402 same-side R/C:      unavailable (snapshot lacks components; re-export)")
     for x in track_under_small_passives[:15]:
         print(f"      UNDR:  {x['component']}({x['footprint']}) L{x['layer']} net={x['net']} len={x['underLenMm']}mm @ {x['pos']}")
+    if track_under_small_passive_available:
+        print(f"  Trace under 0603/0805 same-side R/C (avoid when space allows): {c['trackUnderMediumPassiveCount']}")
+        for x in track_under_medium_passives[:12]:
+            print(f"      MEDP:  {x['component']}({x['footprint']}) L{x['layer']} net={x['net']} len={x['underLenMm']}mm @ {x['pos']}")
+    print(f"  Broken / offset / kinked track joints: {c['brokenTrackJointsCount']}")
+    for x in broken_track_joints[:12]:
+        if x["type"] == "collinear_offset_butt_joint":
+            print(f"      JOINT: {x['type']} {x['net']} L{x['layer']} lat={x['lateralOffsetMm']}mm gap={x['endpointGapMm']}mm @ {x['pos']} widths={x['widthsMm']}")
+        elif x["type"] == "subtle_track_kink":
+            print(f"      JOINT: {x['type']} {x['net']} L{x['layer']} angle={x['angleDeg']}deg lens={x['lensMm']} @ {x['pos']}")
+        else:
+            print(f"      JOINT: {x['type']} {x['net']} L{x['layer']} centerGap={x['gapToCenterlineMm']}mm @ {x['endpoint']}")
+    if differential_pair_checks:
+        print(f"  Differential pair checks ({len(differential_pair_checks)} pairs, violations={c['differentialPairViolationsCount']}):")
+        for x in differential_pair_checks:
+            tag = "PASS" if x["passed"] else "FAIL"
+            print(f"      [{tag}] {x['name']}: len+={x['positiveLenMm']}mm len-={x['negativeLenMm']}mm skew={x['skewMm']}mm via+/-={x['positiveVias']}/{x['negativeVias']} paired={x['pairedParallelPct']}% layers={x['positiveLayers']}/{x['negativeLayers']} sameLayers={x['sameLayers']}")
     print(f"  Local meander / opposed return pairs:  {c['localMeanderPairsCount']}")
     for x in local_meander_pairs[:10]:
         print(f"      MEAN:  {x['net']:14s} L{x['layer']} ov={x['overlapMm']}mm lat={x['lateralMm']}mm {x['seg1']} vs {x['seg2']}")
@@ -1420,6 +1643,8 @@ def main():
         + sum(1 for z in stitching_zone_checks if not z["passed"])
         + (len(track_under_small_passives) if track_under_small_passive_available else 0)
         + len(signal_width_variations)
+        + len(broken_track_joints)
+        + sum(1 for d in differential_pair_checks if not d["passed"])
         + len(local_meander_pairs)
         + meta["ratlineTotal"]
     )
