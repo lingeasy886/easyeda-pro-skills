@@ -14,6 +14,13 @@ Reads a live canvas snapshot exported by `export_pcb_routing_snapshot.js` and ch
        - Signal via counts & GND fanout stub alignment/length
   4. Reference-plane split crossing detection (tracks crossing between different-net L2 pours)
   5. Exact copper-to-copper clearance audit & optional cross-domain isolation spec checks
+  6. Stitching / return / thermal via inventory: per-net counts, nearest-neighbor spacing,
+     signal-via-to-nearest-ground-via proximity and optional spec `stitchingZones` checks
+  7. Signal-net trace width consistency (`signalWidthVariationsCount`), same-side routing under
+     <=0402 R/C bodies (`trackUnderSmallPassiveCount`), and local meander / opposed return pairs
+     (`localMeanderPairsCount`)
+  8. Power/ground layer strategy summary (`powerRoutingSummary`): power-layer track share,
+     ground track length by layer, and long outer-layer ground trace review candidates
 
 Usage:
   python3 audit_routing_quality.py snapshot.json [--spec domain_spec.json] [--out report.json]
@@ -22,6 +29,7 @@ import argparse
 import collections
 import json
 import math
+import re
 import sys
 
 SNAP_TOL = 0.015  # 15 um endpoint matching tolerance
@@ -364,11 +372,14 @@ def main():
     # =========================================================================
     vias_by_net = collections.Counter(v["net"] for v in vias)
     high_via_signals = []
-    gnd_nets = set(spec.get("gndNets", ["GND", "AGND", "DGND", "AGND_NA", "GUARD"]))
+    gnd_nets = set(spec.get("gndNets", ["GND", "AGND", "DGND", "PGND"]))
+    def is_guard_net(net):
+        nc = str(net_to_class.get(net, ""))
+        return "GUARD" in str(net).upper() or "GUARD" in nc.upper()
     pwr_nets = set(spec.get("pwrNets", []))
     for net, cnt in vias_by_net.most_common():
         nc = net_to_class.get(net, "")
-        is_gnd_or_pwr_cls = (nc in ("GND_DOMAINS", "PA_GUARD") or nc.startswith("GND") or nc.startswith("PWR"))
+        is_gnd_or_pwr_cls = (nc.startswith("GND") or nc.startswith("PWR") or "GUARD" in nc.upper())
         if net in gnd_nets or net in pwr_nets or is_gnd_or_pwr_cls:
             continue
         if cnt >= 4:
@@ -454,7 +465,7 @@ def main():
                     })
 
     # (B) Chained close redundant vias on same SIGNAL net (< 2.0 mm, excl GND & ALL power nets which intentionally use multi-via stitching clusters!)
-    high_curr_pwr = set(spec.get("highCurrentPwrNets", ["SW_12V", "HV_FEED"]))
+    high_curr_pwr = set(spec.get("highCurrentPwrNets", []))
     chained_close_vias = []
     vias_grouped = collections.defaultdict(list)
     for v in vias:
@@ -463,7 +474,7 @@ def main():
         nc = net_to_class.get(net, "")
         is_pwr_or_gnd = (
             net in gnd_nets or net in pwr_nets or net in high_curr_pwr
-            or nc in ("GND_DOMAINS", "PA_GUARD") or nc.startswith("GND") or nc.startswith("PWR")
+            or nc.startswith("GND") or nc.startswith("PWR") or "GUARD" in nc.upper()
         )
         if is_pwr_or_gnd:
             continue
@@ -526,7 +537,7 @@ def main():
     l1_pads = [p for p in pads if p["isTh"] or p["layer"] == 1]
     for (net, layer), slist in segs_by_nl.items():
         nc = net_to_class.get(net, "")
-        is_gnd_or_pwr_cls = (nc in ("GND_DOMAINS", "PA_GUARD") or nc.startswith("GND") or nc.startswith("PWR"))
+        is_gnd_or_pwr_cls = (nc.startswith("GND") or nc.startswith("PWR") or "GUARD" in nc.upper())
         if layer == 1 or net in gnd_nets or net in pwr_nets or is_gnd_or_pwr_cls:
             continue
         # Connected components on this secondary layer
@@ -657,7 +668,7 @@ def main():
                 "id": v["id"], "net": vnet, "pos": [round(vx, 2), round(vy, 2)],
                 "reason": "single_or_zero_layer", "layers": conn_layers,
             })
-        elif vnet in gnd_nets and vnet != "GUARD":
+        elif vnet in gnd_nets and not is_guard_net(vnet):
             # Intentional multi-layer GND plane stitching via: connects >=2 copper planes/pours/fills
             # and is NOT directly attached to any same-net track/pad on any layer (pure plane stitching,
             # including outer-layer ground pours after top/bottom pour is added).
@@ -674,6 +685,80 @@ def main():
                     "id": v["id"], "net": vnet, "pos": [round(vx, 2), round(vy, 2)],
                     "layers": sorted(plane_layers),
                 })
+
+    # (F2) Stitching via density / nearest-neighbor spacing / signal-return coverage / optional thermal zones
+    def _via_zone_match(v, zone):
+        if zone.get("net") and v["net"] != zone["net"]:
+            return False
+        if all(k in zone for k in ("minX", "minY", "maxX", "maxY")):
+            return zone["minX"] <= v["x"] <= zone["maxX"] and zone["minY"] <= v["y"] <= zone["maxY"]
+        if "center" in zone and "radiusMm" in zone:
+            return math.hypot(v["x"] - zone["center"][0], v["y"] - zone["center"][1]) <= zone["radiusMm"]
+        return False
+
+    gnd_vias_by_net = {n: vias_by_net.get(n, 0) for n in sorted(gnd_nets)}
+    stitching_by_net = collections.defaultdict(list)
+    for sv in gnd_stitching_vias:
+        stitching_by_net[sv["net"]].append(sv)
+    stitching_nearest_mm = {}
+    for net, svs in stitching_by_net.items():
+        pts = [(sv["pos"][0], sv["pos"][1]) for sv in svs]
+        nns = []
+        for i in range(len(pts)):
+            if len(pts) < 2:
+                break
+            nns.append(min(math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]) for j in range(len(pts)) if j != i))
+        if nns:
+            nns_sorted = sorted(nns)
+            stitching_nearest_mm[net] = {
+                "count": len(pts), "minMm": round(nns_sorted[0], 2),
+                "medianMm": round(nns_sorted[len(nns_sorted) // 2], 2),
+                "maxNearestMm": round(nns_sorted[-1], 2),
+            }
+    # Stitching coverage relative to total ground-net via population (incl. functional ground return vias)
+    gnd_all_vias = [v for v in vias if v["net"] in gnd_nets]
+    # Signal vias (non-ground, non-power) -> nearest ground via (return-path via proximity proxy)
+    signal_vias_for_return = []
+    for v in vias:
+        n = v["net"]
+        if not n or n in gnd_nets:
+            continue
+        nc = net_to_class.get(n, "")
+        if n in all_pwr_nets or n in high_curr_pwr or nc.startswith(("GND", "PWR")):
+            continue
+        signal_vias_for_return.append(v)
+    return_gaps = []
+    if gnd_all_vias:
+        for v in signal_vias_for_return:
+            nearest = min(gnd_all_vias, key=lambda g: math.hypot(v["x"] - g["x"], v["y"] - g["y"]))
+            gap = math.hypot(v["x"] - nearest["x"], v["y"] - nearest["y"])
+            return_gaps.append((gap, v, nearest))
+    signal_return_summary = {
+        "signalViaCount": len(signal_vias_for_return),
+        "within0_8mm": sum(1 for g, _, _ in return_gaps if g <= 0.8),
+        "within1_5mm": sum(1 for g, _, _ in return_gaps if g <= 1.5),
+        "within2_5mm": sum(1 for g, _, _ in return_gaps if g <= 2.5),
+        "medianGapMm": round(sorted(g for g, _, _ in return_gaps)[len(return_gaps) // 2], 2) if return_gaps else None,
+        "maxGapMm": round(max((g for g, _, _ in return_gaps), default=0.0), 2),
+        "farthestSample": [
+            {"signalNet": v["net"], "signalVia": [v["x"], v["y"]],
+             "nearestGroundNet": g["net"], "nearestGroundVia": [g["x"], g["y"]], "gapMm": round(gap, 2)}
+            for gap, v, g in sorted(return_gaps, key=lambda x: -x[0])[:6]
+        ],
+    }
+    stitching_zone_checks = []
+    for zone in spec.get("stitchingZones", []):
+        matched = [v for v in vias if _via_zone_match(v, zone)]
+        pure = [v for v in matched if any(sv["id"] == v["id"] for sv in gnd_stitching_vias)]
+        required = int(zone.get("minViaCount", 0))
+        stitching_zone_checks.append({
+            "name": zone.get("name", zone.get("net", "zone")),
+            "net": zone.get("net"),
+            "requiredMinVias": required,
+            "matchedAllNetVias": len(matched),
+            "matchedPureStitchingVias": len(pure),
+            "passed": len(matched) >= required,
+        })
 
     # (H) Off-center SMD pad exit check (catches internal pad side-steps leaving off-center along the transverse pad axis)
     off_center_pad_exits = []
@@ -738,6 +823,253 @@ def main():
             "pos": [round(vx, 2), round(vy, 2)],
             "widthsMm": sorted([round(t1["widthMm"], 2), round(t2["widthMm"], 2)]),
         })
+
+    # =========================================================================
+    # 5B. SIGNAL WIDTH CONSISTENCY, SMALL-PASSIVE UNDERSIDE & LOCAL MEANDER AUDIT
+    # =========================================================================
+    tracks_by_net = collections.defaultdict(list)
+    for tr in tracks:
+        tracks_by_net[tr["net"]].append(tr)
+    high_curr_pwr_set = set(spec.get("highCurrentPwrNets", []))
+
+    def is_signal_net(net):
+        nc = net_to_class.get(net, "")
+        return not (
+            net in gnd_nets or net in all_pwr_nets or net in high_curr_pwr_set
+            or nc.startswith("GND") or nc.startswith("PWR") or "GUARD" in nc.upper()
+        )
+
+    # (G2) Whole-net signal trace width consistency: detect ANY width variation on a signal net
+    # (not only degree-2 mid-vertices), because visible thickness changes usually occur at vias,
+    # layer changes, branches or pad entries and still need rerouting / width unification.
+    signal_width_variations = []
+    for net, trs in sorted(tracks_by_net.items()):
+        if not net or not is_signal_net(net):
+            continue
+        wgroups = collections.defaultdict(list)
+        for tr in trs:
+            wgroups[round(tr["widthMm"], 3)].append(tr)
+        if len(wgroups) <= 1:
+            continue
+        wsum = {}
+        for w, glist in wgroups.items():
+            wsum[w] = round(sum(math.hypot(t["x2"] - t["x1"], t["y2"] - t["y1"]) for t in glist), 2)
+        main_w = max(wsum, key=lambda w: (wsum[w], w))
+        layers = sorted({t["layer"] for t in trs})
+        sample_pos = []
+        for w, glist in sorted(wgroups.items()):
+            if w == main_w:
+                continue
+            for t in glist[:2]:
+                sample_pos.append({"widthMm": w, "layer": t["layer"], "pos": [t["x1"], t["y1"]]})
+        signal_width_variations.append({
+            "net": net,
+            "netClass": net_to_class.get(net, ""),
+            "widthsMm": sorted(wgroups.keys()),
+            "mainWidthMm": main_w,
+            "totalLenByWidthMm": {str(w): wsum[w] for w in sorted(wsum)},
+            "segCount": len(trs),
+            "layers": layers,
+            "samplePositions": sample_pos[:6],
+        })
+
+    # (G3) Same-side trace under small passives (<=0402 R/C): strict no-route-under-body check.
+    # Uses exported component footprint metadata; flags any track copper that enters the component
+    # body rectangle on the same side while outside the component's own pads.
+    track_under_small_passives = []
+    comps_meta = snap.get("components") or []
+    passive_nominal_mm = {"01005": (0.4, 0.2), "0201": (0.6, 0.3), "0402": (1.0, 0.5)}
+    if comps_meta:
+        for comp in comps_meta:
+            ref = comp.get("desig", "")
+            fp = (comp.get("footprint") or "")
+            m = re.search(r"(01005|0201|0402)", fp)
+            if not m or not ref.startswith(("R", "C")):
+                continue
+            layer = comp.get("layer", 1)
+            cpads = [p for p in pads if p.get("desig") == ref and not p.get("isTh") and p.get("layer") == layer]
+            if len(cpads) != 2:
+                continue
+            L, W = passive_nominal_mm[m.group(1)]
+            def pctr(p):
+                return ((p["minX"] + p["maxX"]) * 0.5, (p["minY"] + p["maxY"]) * 0.5)
+            c1, c2 = pctr(cpads[0]), pctr(cpads[1])
+            vx, vy = c2[0] - c1[0], c2[1] - c1[1]
+            vl = math.hypot(vx, vy)
+            if vl < 0.05:
+                continue
+            ux, uy = vx / vl, vy / vl
+            nx, ny = -uy, ux
+            # pad center midpoint; also honor comp center if close
+            cx, cy = (c1[0] + c2[0]) * 0.5, (c1[1] + c2[1]) * 0.5
+            for tr in tracks:
+                if tr["layer"] != layer:
+                    continue
+                # quick bbox reject
+                half_diag = math.hypot(L * 0.5, W * 0.5) + tr["widthMm"] * 0.5 + 0.05
+                if (max(tr["x1"], tr["x2"]) < cx - half_diag or min(tr["x1"], tr["x2"]) > cx + half_diag
+                        or max(tr["y1"], tr["y2"]) < cy - half_diag or min(tr["y1"], tr["y2"]) > cy + half_diag):
+                    continue
+                def local(x, y):
+                    return ((x - cx) * ux + (y - cy) * uy, (x - cx) * nx + (y - cy) * ny)
+                ax, ay = local(tr["x1"], tr["y1"])
+                bx, by = local(tr["x2"], tr["y2"])
+                dx, dy = bx - ax, by - ay
+                t0, t1 = 0.0, 1.0
+                clipped = True
+                for p, q in [(-dx, ax + L * 0.5), (dx, L * 0.5 - ax), (-dy, ay + W * 0.5), (dy, W * 0.5 - ay)]:
+                    if abs(p) < 1e-12:
+                        if q < 0:
+                            clipped = False
+                            break
+                    else:
+                        r = q / p
+                        if p < 0:
+                            if r > t1:
+                                clipped = False
+                                break
+                            if r > t0:
+                                t0 = r
+                        else:
+                            if r < t0:
+                                clipped = False
+                                break
+                            if r < t1:
+                                t1 = r
+                if not clipped or t1 <= t0:
+                    continue
+                # measure clipped overlap outside own pad copper (allow pad termination itself)
+                span = (t1 - t0) * math.hypot(dx, dy)
+                steps = max(2, int(math.ceil(span / 0.02)))
+                under_len = 0.0
+                first_under = None
+                for si in range(steps + 1):
+                    tt = t0 + (t1 - t0) * si / steps
+                    px = tr["x1"] + (tr["x2"] - tr["x1"]) * tt
+                    py = tr["y1"] + (tr["y2"] - tr["y1"]) * tt
+                    in_pad = any(
+                        p["minX"] - 0.015 <= px <= p["maxX"] + 0.015 and p["minY"] - 0.015 <= py <= p["maxY"] + 0.015
+                        for p in cpads
+                    )
+                    if not in_pad:
+                        if first_under is None:
+                            first_under = [round(px, 2), round(py, 2)]
+                        under_len += span / steps
+                if under_len > 0.04:
+                    track_under_small_passives.append({
+                        "component": ref,
+                        "footprint": fp,
+                        "layer": layer,
+                        "net": tr["net"],
+                        "trackId": tr["id"],
+                        "underLenMm": round(under_len, 2),
+                        "pos": first_under or [tr["x1"], tr["y1"]],
+                        "track": [[tr["x1"], tr["y1"]], [tr["x2"], tr["y2"]]],
+                    })
+    track_under_small_passive_available = bool(comps_meta)
+
+    # (G4) Local meander / back-and-forth audit: opposed parallel return pairs on same net/layer
+    # plus existing short staircase / mergeable double-bend counts.
+    local_meander_pairs = []
+    for (net, layer), slist in segs_by_nl.items():
+        if len(slist) < 2:
+            continue
+        segs_info = []
+        for idx, tr in slist:
+            dx, dy = tr["x2"] - tr["x1"], tr["y2"] - tr["y1"]
+            ln = math.hypot(dx, dy)
+            if ln < 0.5:
+                continue
+            segs_info.append((idx, tr, dx / ln, dy / ln, ln))
+        for i in range(len(segs_info)):
+            i1, a, aux, auy, al = segs_info[i]
+            for j in range(i + 1, len(segs_info)):
+                i2, b, bux, buy, bl = segs_info[j]
+                if aux * bux + auy * buy > -0.94:  # not opposed parallel
+                    continue
+                # lateral separation of b endpoints from line through a
+                lat1 = abs((b["x1"] - a["x1"]) * (-auy) + (b["y1"] - a["y1"]) * aux)
+                lat2 = abs((b["x2"] - a["x1"]) * (-auy) + (b["y2"] - a["y1"]) * aux)
+                lat = max(lat1, lat2)
+                if lat > 1.20:
+                    continue
+                # longitudinal overlap along a's direction
+                p1 = (b["x1"] - a["x1"]) * aux + (b["y1"] - a["y1"]) * auy
+                p2 = (b["x2"] - a["x1"]) * aux + (b["y2"] - a["y1"]) * auy
+                ov = min(al, max(p1, p2)) - max(0.0, min(p1, p2))
+                if ov >= 0.80:
+                    local_meander_pairs.append({
+                        "net": net, "layer": layer, "overlapMm": round(ov, 2),
+                        "lateralMm": round(lat, 2),
+                        "seg1": [[a["x1"], a["y1"]], [a["x2"], a["y2"]]],
+                        "seg2": [[b["x1"], b["y1"]], [b["x2"], b["y2"]]],
+                    })
+
+    # =========================================================================
+    # 5C. POWER / GROUND LAYER STRATEGY & OUTER GROUND TRACE REVIEW
+    # =========================================================================
+    copper_layers_meta = meta.get("copperLayers", []) or []
+    power_layer_ids = [l.get("id") for l in copper_layers_meta
+                       if l.get("id") not in (1, 2) and re.search(r"PWR|POWER|电源", str(l.get("name", "")), re.I)]
+    if not power_layer_ids and any(l.get("id") == 16 for l in copper_layers_meta):
+        power_layer_ids = [16]
+    ground_domain_nets = {n for n in gnd_nets if not is_guard_net(n)}
+    pwr_len_by_layer = collections.defaultdict(float)
+    pwr_len_by_net = collections.defaultdict(lambda: collections.defaultdict(float))
+    gnd_len_by_layer = collections.defaultdict(float)
+    outer_ground_long_tracks = []
+    outer_ground_pour_candidates = []
+    for tr in tracks:
+        net = tr["net"]
+        ln = math.hypot(tr["x2"] - tr["x1"], tr["y2"] - tr["y1"])
+        if net in all_pwr_nets:
+            pwr_len_by_layer[tr["layer"]] += ln
+            pwr_len_by_net[net][tr["layer"]] += ln
+        if net in ground_domain_nets:
+            gnd_len_by_layer[tr["layer"]] += ln
+            if tr["layer"] in (1, 2) and ln >= 2.5:
+                in_pour = False
+                for pr in pours:
+                    if pr.get("layer") != tr["layer"] or pr.get("net") != net:
+                        continue
+                    b = pr.get("bbox")
+                    if not b:
+                        continue
+                    # segment midpoint/endpoints inside same-net pour bbox (nominal copper zone)
+                    steps = max(2, int(math.ceil(ln / 0.25)))
+                    inside_all = True
+                    for si in range(steps + 1):
+                        tt = si / steps
+                        px = tr["x1"] + (tr["x2"] - tr["x1"]) * tt
+                        py = tr["y1"] + (tr["y2"] - tr["y1"]) * tt
+                        if not (b["minX"] <= px <= b["maxX"] and b["minY"] <= py <= b["maxY"]):
+                            inside_all = False
+                            break
+                    if inside_all:
+                        in_pour = True
+                        break
+                rec = {
+                    "net": net, "layer": tr["layer"], "lenMm": round(ln, 2),
+                    "pos": [tr["x1"], tr["y1"]], "end": [tr["x2"], tr["y2"]],
+                    "insideSameNetOuterPourBbox": in_pour,
+                }
+                outer_ground_long_tracks.append(rec)
+                if in_pour:
+                    outer_ground_pour_candidates.append(rec)
+    pwr_total = sum(pwr_len_by_layer.values())
+    pwr_layer_total = sum(pwr_len_by_layer.get(lid, 0.0) for lid in power_layer_ids)
+    power_routing_summary = {
+        "powerLayerIds": power_layer_ids,
+        "powerTrackLenByLayerMm": {str(k): round(v, 1) for k, v in sorted(pwr_len_by_layer.items())},
+        "powerLayerTrackSharePct": round(100.0 * pwr_layer_total / pwr_total, 1) if pwr_total > 0 else None,
+        "groundTrackLenByLayerMm": {str(k): round(v, 1) for k, v in sorted(gnd_len_by_layer.items())},
+        "perPowerNetLayerLenMm": {
+            n: {str(k): round(v, 1) for k, v in sorted(lmap.items()) if v > 0}
+            for n, lmap in sorted(pwr_len_by_net.items())
+        },
+        "outerGroundLongTracks": outer_ground_long_tracks,
+        "outerGroundSameNetPourCandidates": outer_ground_pour_candidates,
+    }
 
     # =========================================================================
     # 6. REFERENCE PLANE SPLIT-CROSSING AUDIT (L1 / L3 OVER L2 POURS)
@@ -935,7 +1267,18 @@ def main():
             "thinUnpouredPowerRailsCount": len(thin_power_rails),
             "unusedViasCount": len(unused_vias),
             "gndStitchingViasCount": len(gnd_stitching_vias),
+            "gndViasByNet": gnd_vias_by_net,
+            "gndStitchingNearestNeighborMm": stitching_nearest_mm,
+            "signalViaReturnSummary": signal_return_summary,
+            "stitchingZoneChecks": stitching_zone_checks,
             "midTraceWidthJumpsCount": len(mid_trace_width_jumps),
+            "signalWidthVariationsCount": len(signal_width_variations),
+            "trackUnderSmallPassiveCount": len(track_under_small_passives),
+            "trackUnderSmallPassiveCheckAvailable": track_under_small_passive_available,
+            "localMeanderPairsCount": len(local_meander_pairs),
+            "powerLayerTrackSharePct": power_routing_summary["powerLayerTrackSharePct"],
+            "outerGroundLongTracksCount": len(outer_ground_long_tracks),
+            "outerGroundPourCandidatesCount": len(outer_ground_pour_candidates),
             "offCenterPadExitsCount": len(off_center_pad_exits),
         },
         "details": {
@@ -961,6 +1304,10 @@ def main():
             "unusedVias": unused_vias,
             "gndStitchingVias": gnd_stitching_vias,
             "midTraceWidthJumps": mid_trace_width_jumps,
+            "signalWidthVariations": signal_width_variations,
+            "trackUnderSmallPassives": track_under_small_passives,
+            "localMeanderPairs": local_meander_pairs,
+            "powerRoutingSummary": power_routing_summary,
             "offCenterPadExits": off_center_pad_exits,
         },
     }
@@ -1034,10 +1381,34 @@ def main():
     print(f"  Unused / non-functional vias:          {c['unusedViasCount']}")
     for x in unused_vias[:12]:
         print(f"      UVIA:  {x['net']:14s} {x['id']} @ {x['pos']} reason={x['reason']} layers={x['layers']}")
-    print(f"  GND plane stitching vias (multi-layer):{c['gndStitchingViasCount']}")
+    print(f"  GND plane stitching vias (multi-layer):{c['gndStitchingViasCount']}  all-ground-vias={c['gndViasByNet']}")
+    for net, st in stitching_nearest_mm.items():
+        print(f"      STITCH {net:10s} count={st['count']} nearest min/med/max={st['minMm']}/{st['medianMm']}/{st['maxNearestMm']}mm")
+    rs = signal_return_summary
+    print(f"  Signal-via return proximity (<=0.8/1.5/2.5mm): {rs['within0_8mm']}/{rs['within1_5mm']}/{rs['within2_5mm']} of {rs['signalViaCount']} (median={rs['medianGapMm']}mm, max={rs['maxGapMm']}mm)")
+    for z in stitching_zone_checks:
+        tag = "PASS" if z["passed"] else "FAIL"
+        print(f"      [{tag}] {z['name']} net={z['net']} all-vias={z['matchedAllNetVias']} pure-stitch={z['matchedPureStitchingVias']} req>={z['requiredMinVias']}")
     print(f"  Mid-trace width discontinuities:       {c['midTraceWidthJumpsCount']}")
     for x in mid_trace_width_jumps[:15]:
         print(f"      WJMP:  {x['net']:14s} L{x['layer']} @ {x['pos']} widths={x['widthsMm']}")
+    print(f"  Signal-net width variations (must unify): {c['signalWidthVariationsCount']}")
+    for x in signal_width_variations[:25]:
+        print(f"      WVAR:  {x['net']:14s} widths={x['widthsMm']} main={x['mainWidthMm']} layers={x['layers']} sample={x['samplePositions'][:2]}")
+    if track_under_small_passive_available:
+        print(f"  Trace under <=0402 same-side R/C:      {c['trackUnderSmallPassiveCount']}")
+    else:
+        print("  Trace under <=0402 same-side R/C:      unavailable (snapshot lacks components; re-export)")
+    for x in track_under_small_passives[:15]:
+        print(f"      UNDR:  {x['component']}({x['footprint']}) L{x['layer']} net={x['net']} len={x['underLenMm']}mm @ {x['pos']}")
+    print(f"  Local meander / opposed return pairs:  {c['localMeanderPairsCount']}")
+    for x in local_meander_pairs[:10]:
+        print(f"      MEAN:  {x['net']:14s} L{x['layer']} ov={x['overlapMm']}mm lat={x['lateralMm']}mm {x['seg1']} vs {x['seg2']}")
+    print(f"  Power routing on power layer ({power_layer_ids}): {power_routing_summary['powerLayerTrackSharePct']}% of power track length; byLayer={power_routing_summary['powerTrackLenByLayerMm']}")
+    print(f"  Ground track length by layer:          {power_routing_summary['groundTrackLenByLayerMm']}")
+    print(f"  Outer ground tracks >=2.5mm (review):  {len(outer_ground_long_tracks)}; inside same-net pour bbox candidates={len(outer_ground_pour_candidates)}")
+    for x in outer_ground_pour_candidates[:12]:
+        print(f"      GNDTR: {x['net']:10s} L{x['layer']} len={x['lenMm']}mm {x['pos']}->{x['end']} (prefer vias/plane if redundant)")
     print(f"  Off-center SMD pad exits (>0.12mm):    {c['offCenterPadExitsCount']}")
     for x in off_center_pad_exits[:15]:
         print(f"      OFFC:  {x['pad']:8s}({x['net']}) L{x['layer']} axis={x['axis']} off={x['offsetMm']}mm @ {x['pos']}")
@@ -1046,6 +1417,10 @@ def main():
         len(width_violations) + len(via_size_violations) + len(via_in_smd_pad)
         + len(hole2hole_violations) + len(zero_via_violations)
         + sum(1 for dc in domain_checks if not dc["passed"])
+        + sum(1 for z in stitching_zone_checks if not z["passed"])
+        + (len(track_under_small_passives) if track_under_small_passive_available else 0)
+        + len(signal_width_variations)
+        + len(local_meander_pairs)
         + meta["ratlineTotal"]
     )
     sys.exit(0 if hard_fails == 0 else 1)

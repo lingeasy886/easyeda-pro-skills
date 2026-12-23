@@ -165,11 +165,21 @@ const vias = allVias.map((v) => ({
 // 4. Component pads & standalone pads
 const comps = await eda.pcb_PrimitiveComponent.getAll();
 const pads = [];
+const components = [];
 const compPadIds = new Set();
 for (const c of comps) {
   const cid = c.getState_PrimitiveId();
   const desig = c.getState_Designator();
   const compRot = c.getState_Rotation();
+  components.push({
+    id: cid,
+    desig,
+    footprint: c.getState_Footprint?.()?.name || '',
+    layer: c.getState_Layer(),
+    x: r3(c.getState_X()),
+    y: r3(c.getState_Y()),
+    rotation: compRot,
+  });
   const pins = await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(cid);
   for (const p of pins) {
     const pid = p.getState_PrimitiveId();
@@ -323,6 +333,7 @@ return {
   copperFills,
   pours,
   keepouts,
+  components,
   pads,
   vias,
   tracks,

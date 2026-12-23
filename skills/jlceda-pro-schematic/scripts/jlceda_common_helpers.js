@@ -308,7 +308,7 @@ async function linkViaX(a, b, mx) { return await wire([a.x, a.y, mx, a.y, mx, b.
 async function linkViaY(a, b, my) { return await wire([a.x, a.y, a.x, my, b.x, my, b.x, b.y]); }
 
 // Native Power/Ground NetFlags are the conventional way to draw supply rails and ground domains.
-// Never replace +3.3V_DIG / DGND / other power-ground rails with ordinary netLbl() text tags.
+// Never replace +3.3V / DGND / other power-ground rails with ordinary netLbl() text tags.
 async function pwr(net, pin, dx = 0, dy = 0, forceRot = null) {
   const tx = snap5(pin.x + dx), ty = snap5(pin.y + dy);
   if (Math.abs(pin.x - tx) > 0.1 || Math.abs(pin.y - ty) > 0.1) {
