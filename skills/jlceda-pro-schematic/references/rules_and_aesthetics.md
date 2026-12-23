@@ -147,7 +147,7 @@ After completing the drawing and exporting official full-res PNGs (Stage 6), ste
 ## Part 3: Delivery Quality Gate
 
 - [ ] Component count matches BOM exactly (no double placement, no missing parts); sequential standard designators.
-- [ ] 100% official LCSC `C` codes with verified `stockNumber > 0`; Basic Parts & 0402 prioritized.
+- [ ] 100% official LCSC `C` codes with verified `stockNumber > 0`; Basic Parts & compact passives prioritized where ratings/margins permit. When schematic changes or new functions required part selection, cost-aware sourcing was performed: compare realistic project-quantity price/MOQ/Extended fees, reuse existing parts, consolidate values/packages and minimize unique part count without compromising electrical/thermal/reliability/safety margins; record rationale and cost impact. For already user-confirmed schematics/BOM or pure visual/layout work, parts/values/footprints were not re-selected or changed unless explicitly requested by the user. User-specified or user-approved parts/values/footprints/LCSC codes remained unchanged (not silently substituted, consolidated, removed or altered); any necessary change was notified to the user with rationale/impact and explicitly confirmed before editing.
 - [ ] All unused NC / spare GPIO pins marked with No-Connect (`×`) using `{ x, y, noConnected: true }`.
 - [ ] **DRC = 0 Error, 0 Warning** (`CHECKFLOATPIN = 0`, `OBJECTOUTSIDESHEET = 0`, `ONENETNAME = 0`, `SHOWDANDLING = 0`, `NETOBJECTONGRID = 0`, `ATTRMATCHCODE = 0`).
 - [ ] Protel2 netlist has **0 single-pin nets**; all critical power/signal nets verified ≥2 pins and isolated pairs verified crosstalk-free.

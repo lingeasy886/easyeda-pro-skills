@@ -110,7 +110,7 @@ confirmation before asking:
 
 ### A. Mandatory human confirmation (NEVER auto-proceed on timeout)
 Wait for an explicit human reply before proceeding whenever the decision involves:
-- **Electrical, functional, topology, BOM, part-value, pinout or safety-boundary changes**;
+- **Electrical, functional, topology, BOM, part-value, pinout or safety-boundary changes** (including part re-selection or cost-driven part changes; part selection/cost optimization is only triggered by schematic changes, new functions, or an explicit user request — never alter parts/values/footprints on a user-confirmed schematic or pure layout/visual work unless explicitly asked). **Changing, substituting, consolidating away, removing or altering any user-specified or user-approved part (part number, value, footprint, supplier/LCSC code, etc.) is always a mandatory-confirmation item: notify the user with reason, proposed alternative and cost/impact comparison, and wait for explicit approval before editing — never change such parts silently during schematic edits, new-feature work or cost optimization;**
 - **Destructive / whole-sheet rebuilds** (`wipeAll` / full sheet regeneration) on an existing drawing;
 - **Materially ambiguous user intent** where guessing could produce the wrong circuit;
 - **Simulation verification** (always strict human opt-in; **if not human-confirmed, default to NOT running simulation** — see [simulation_verification.md](./simulation_verification.md)).
