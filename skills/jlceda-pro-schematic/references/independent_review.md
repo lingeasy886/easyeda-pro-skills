@@ -96,8 +96,8 @@ delegate again. Return the report to the design agent.
    point. Slight larger/smaller gaps are acceptable when the whole group stays
    aligned; 20u is approximate and not a fixed lead length. Flag genuine
    overlaps or broken alignment without a space/routing reason. After a power/ground
-   symbol replaces a text tag, also inspect neighboring signal NetLabels such
-   as `SIG_READY`: the new symbol/text/wire must not consume their ≥20u clear
+   symbol replaces a text tag, also inspect neighboring signal NetLabels, for
+   example a nearby signal label: the new symbol/text/wire must not consume its ≥20u clear
    space or leave them crowded against pins/components. Check direct branch-free
    wires joining two component pins against the ~20u basic length; flag
    unexplained long gaps and allow ~40u (or more only with a documented

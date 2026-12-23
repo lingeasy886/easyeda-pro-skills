@@ -25,6 +25,14 @@ By combining international schematic drafting standards (**IEC 61082 / IEEE 315 
 
 ---
 
+## 🧭 Skill Maintenance Rule / 技能维护原则（禁止项目特化）
+
+All skill content must remain **generic and reusable across projects**. Do **not** write current or historical test-project specific identifiers into `skills/**` — including project/board/PCB UUIDs, project or product names, project-only net/bus/rule-class/custom-layer names, exact project coordinates/regions, project-bound designator/part examples, or scratch paths/results. Use neutral placeholders (`U1`, `R1`, `J1`, `VIN`, `VOUT`, `SIG_A`, `CLK`, `AGND`, `DGND`, `电源层`, `地层`, `[x1..x2, y1..y2]`, etc.) and keep project-specific configuration in `--spec`/parameters/input files. Script defaults must be generic; platform/EDA built-in constants and public industry/fabrication references are allowed.
+
+技能与脚本必须保持**项目无关、可复用**，禁止把当前或历史测试项目的 UUID、板名/项目名、专属网络名/规则类名/层名、精确坐标窗口、绑定项目的位号/器件示例或临时路径/结果写入 `skills/**`。项目专属内容应留在项目工程或通过 `--spec`/参数/输入文件注入；脚本默认值必须通用。完整维护要求与修改前检查流程见 [AGENTS.md](./AGENTS.md)。
+
+---
+
 ## 📸 Showcase / 实测作品展示（UVLED Driver 4-Sheet Reference Design）
 
 All 4 sheets below were generated, routed, audited, and exported end-to-end in **EasyEDA Pro V4.x** using `jlceda-pro-schematic` (**167 official LCSC SMT in-stock instances · 67 unique LCSC part numbers · 98.5% 0402 passives · 15 grid-aligned module boxes · `0 Error / 0 Warning` DRC · `0` single-pin nets · `0` body crossings · `0` box overlaps**):

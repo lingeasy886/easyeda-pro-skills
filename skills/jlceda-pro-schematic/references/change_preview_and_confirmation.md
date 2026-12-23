@@ -93,8 +93,8 @@ so the proposed intent is reproducible and code-reviewable.
   fan-out, show upper and lower outer routes mirrored with the same bend
   coordinate and matching leg geometry around the middle channel.
 - **Preserve whitespace for neighboring signal labels.** When a power/ground
-  tag is replaced by a native symbol, check adjacent signal nets (for example
-  a `SIG_READY` label beside the changed rail). The new symbol, its text and any
+  tag is replaced by a native symbol, check adjacent signal nets (for example,
+  a nearby signal label beside the changed rail). The new symbol, its text and any
   shifted wire must not squeeze the signal label or consume its ≥20u clear
   space to its component connection point. If needed, move the signal label
   or its whole aligned group and show the resulting gap in the preview.
