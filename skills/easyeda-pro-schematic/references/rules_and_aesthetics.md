@@ -45,6 +45,8 @@
 - Unavoidable non-connecting crossings must always be `90°` orthogonal with no dot.
 
 ### 6. Endpoint-Anchored NetLabels (Default Origin, Never Center), Alignment First, ~20u Clearance Second (IEEE 315 / IPC-2612)
+- **Dense top/bottom fan-out**: Preserve pin order. When splitting into left/right banks, align each bank separately. Bring the first bend toward the body and reduce row pitch to match adjacent readable pin rows where clearance permits. Size each bank from the actual bend and rendered text on every row; a long label on an inner pin can use the extra horizontal run. Check the closest text-to-bend gap and neighboring rows in the export.
+- **Isolated vertical signal between two parts**: Shorten the gap to fit the rendered name plus end clearances. Rotate the native signal NetLabel by `90°` along the wire, anchored on the segment with `3` or `9` according to reading direction. Check the saved angle, net ownership and both pin clearances. Keep dense banks and all power/ground names horizontal. Never extend a sideways label stub solely to fit a vertical signal name.
 - **Preserve endpoint-snapping origin (`3` default, `9` allowed for right stubs, NEVER center)**:
   - JLCEDA Pro's native default `NetLabel` origin is **`alignMode = 3` (`LEFT_BOTTOM`, 左下)**.
   - **Free-endpoint wire exiting LEFT**: Keep default **`alignMode = 3` (`LEFT_BOTTOM`)** anchored on the **exact leftmost free endpoint `(tx, ty)`**.
@@ -72,6 +74,15 @@
 
 ### 9. Straight-Through Rotation/Mirroring for 3-Pin Clamps & Dual Devices
 - Rotate or mirror 3-pin dual-diode clamps, MOSFETs, TVS arrays, and LDOs so their primary connections pass straight through without Z-jogs or U-turns (e.g., a 3-pin dual-diode clamp rotated `270°` puts the positive rail straight up, ground straight down, and midpoint straight onto the signal line).
+
+#### Local routing and MOSFET checklist
+
+Before deleting any local wiring, whitelist primitive IDs from the current sheet snapshot. Inspect **all segments, labels and connected endpoints** of merged wires. A single coordinate or first endpoint can select a different module or miss a reversed segment. Exclude unrelated runs and compare them against the snapshot after saving.
+
+1. **Confirm electrical identity first.** Compare the actual named net and pin membership. Join unobstructed collinear pins on the same symbol with one segment. For a permanently strapped `EN`, tap the closest clear point on its existing supply rail. Preserve separate drivers, series elements, distinct domains and remote connections. Never infer a strap from pin names or equal nominal voltages. If another pin intervenes, route around its terminal; check any unavoidable crossing for a missing or unintended junction in the export and netlist.
+2. **Try direct flag placement on each terminal independently**, including upper and lower connector contacts. Move conflicting model text into clear space first. For adjacent side contacts, try outward flags, then stagger only the conflicting pair with short orthogonal leads. Check the bars, names and adjacent pins together.
+3. **Draw the MOSFET power path first.** For a conventional high-side PMOS, place the source toward the supply and the drain toward the switched output; for a low-side NMOS, show the source toward ground and the drain toward the controlled node. Verify actual G/S/D numbers and body diode direction before and after any transform. Reverse protection and bidirectional circuits may require different orientations. Never swap nets to achieve a visual convention.
+4. **Bring the control network to the gate.** Align the series resistor or divider tap with the gate. Place a pull-up above the control node and a pull-down driver below when present. Connect each RC branch to its original endpoint: gate–source and gate–drain capacitors serve different purposes. Use short shared rails and stagger branch taps to avoid four-way dots. Match repeated channels and inspect the complete current path and gate drive separately at export scale.
 
 ### 10. Zero Component-Body, Symbol-Interior, NetLabel & Power/GND-Flag Interference
 - **Never place components inside another component's symbol body**: Measure every symbol's real `PART BBOX` (including tall RF/MCU modules with extended antenna keepout outlines, connectors, relays, switches). Never place resistors, capacitors, switches, wires, or power/GND flags inside another component's bounding box or overlapping adjacent components.
