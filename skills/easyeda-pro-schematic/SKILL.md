@@ -1,5 +1,5 @@
 ---
-name: jlceda-pro-schematic
+name: easyeda-pro-schematic
 description: >-
   End-to-end schematic design, LCSC/JLCPCB official SMT part sourcing, programmatic
   layout & routing, DRC/netlist/geometry auditing, visual quality polishing, and

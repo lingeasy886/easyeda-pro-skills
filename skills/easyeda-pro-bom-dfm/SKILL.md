@@ -15,7 +15,7 @@ metadata:
 
 > **维护约定**：修改本技能前先读仓库根目录 `AGENTS.md`。技能必须保持项目无关；禁止写入具体项目的 UUID、板名、项目专用网络/规则/层名、坐标窗口或绑定项目的位号/料号示例。费用、锁定清单、兼容约束、CPL 排除项均通过 `--spec` 输入文件提供，脚本默认值保持通用。
 
-本技能闭环：**基线快照 → LCSC 数据与候选 → 兼容/Basic 筛选 → 飞达换线成本优化 → 人工批准 → 最小范围落实 → 一键 BOM/CPL/Gerber 核验 → 不可变发布包**。默认读取真实工程数据；只有 Stage 4 的已批准替换会改动原理图/PCB，且必须按 `jlceda-pro-schematic` / `jlceda-pro-pcb` 的确认与质检流程执行。
+本技能闭环：**基线快照 → LCSC 数据与候选 → 兼容/Basic 筛选 → 飞达换线成本优化 → 人工批准 → 最小范围落实 → 一键 BOM/CPL/Gerber 核验 → 不可变发布包**。默认读取真实工程数据；只有 Stage 4 的已批准替换会改动原理图/PCB，且必须按 `easyeda-pro-schematic` / `easyeda-pro-pcb` 的确认与质检流程执行。
 
 ## 不可违反的规则
 
@@ -115,7 +115,7 @@ metadata:
 ## Stage 4 — 落实已批准替换（唯一允许写工程的地方）
 
 1. 读取 `approved_plan.json` 并校验完整性；只处理 `changes[]` 列出的 `refs`、`from.lcsc → to.lcsc`、目标值/封装。不得借用优化名义改动其它位号或布局。
-2. 通过 `jlceda-pro-schematic` 的确认/替换流程在 JLCEDA Pro 中把目标位号换为已批准的新器件（系统库，核对 `jlcDeviceUuid`、`jlcFootprintUuid`、LCSC 编号、制造商料号、值/Basic 级别）。同步/核对 PCB 时按 `jlceda-pro-pcb` 规则读回实际封装、焊盘、极性/1 脚、方向与坐标；封装名或焊盘变化必须在批准前已提示，必要时重新布局并重跑 DRC。禁止仅改 `supplierId` 字段冒充换料；禁止重建全页/全板来“省事”。
+2. 通过 `easyeda-pro-schematic` 的确认/替换流程在 JLCEDA Pro 中把目标位号换为已批准的新器件（系统库，核对 `jlcDeviceUuid`、`jlcFootprintUuid`、LCSC 编号、制造商料号、值/Basic 级别）。同步/核对 PCB 时按 `easyeda-pro-pcb` 规则读回实际封装、焊盘、极性/1 脚、方向与坐标；封装名或焊盘变化必须在批准前已提示，必要时重新布局并重跑 DRC。禁止仅改 `supplierId` 字段冒充换料；禁止重建全页/全板来“省事”。
 3. 保存后重新采集新的制造快照（新目录），运行 `verify`/`release` 并附 `--approved-plan`，确认：
    - 当前 `addIntoBom` 的 `targetSignature` 与批准目标逐位号一致（LCSC、值、封装）；
    - 没有未批准的新增/删除位号或器件变更；

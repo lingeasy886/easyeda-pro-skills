@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Unified skill naming**: renamed `jlceda-pro-schematic` to `easyeda-pro-schematic` and `jlceda-pro-pcb` to `easyeda-pro-pcb` so all skills under `skills/` consistently use the `easyeda-pro-` prefix.
+
 ### Added
 - **`easyeda-pro-bom-dfm` skill** (`v0.1.0`): LCSC Basic-part substitution proposal workflow with explicit human approval and locked/protected-part guards; MOQ/stock-aware SMT feeder-change and Extended-part cost optimization; read-only PCB manufacturing snapshot export; one-click BOM / CPL / Gerber / DRC / stock / approved-plan verification; immutable release packaging with canonical BOM/CPL, native exports, manifest, SHA-256 checksums and offline reports.
 - **BOM/DFM tooling**: `scripts/bom_dfm.py` (`queries|search|plan|approve|collect|verify|package|release`), `export_manufacturing.js`, `search_candidates.js`, and stdlib-only `bomdfm_lib` modules plus synthetic tests.

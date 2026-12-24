@@ -1,5 +1,5 @@
 ---
-name: jlceda-pro-pcb
+name: easyeda-pro-pcb
 description: >-
   在嘉立创 EDA 专业版（JLCEDA Pro / EasyEDA Pro / LCEDA-Pro）创建、修改或审查 PCB：从结构图和原理图确定板框、叠层与整网布线规则，经使用者确认后布局、布线、铺铜、整理丝印，并核对 DRC、飞线、制造层和装配视图。也用于已有 PCB 的最小范围增量修改。Use for PCB layout, routing, rule design, review and export in EasyEDA Pro.
 metadata:
