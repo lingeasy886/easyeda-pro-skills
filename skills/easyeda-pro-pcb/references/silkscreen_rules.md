@@ -1,6 +1,6 @@
 # PCB 丝印设计规则（Silkscreen / Legend Design Rules）
 
-本文件是 `easyeda-pro-pcb` 的丝印排版与验收基准，配合 [布局与丝印：从装配和调试角度复查](pcb_aesthetics_and_layout.md) 与 [嘉立创叠层、制造基线与常用网址](jlc_fabrication_reference.md) 使用。
+本文件是 `easyeda-pro-pcb` 的丝印排版与验收基准，配合 [布局与丝印：从装配和调试角度复查](pcb_aesthetics_and_layout.md) 与 [嘉立创叠层、制造基线与常用网址](easyeda_fabrication_reference.md) 使用。
 
 > 规则优先级：**使用者/装配厂明确要求 > 当前板厂实际工艺能力 > 通用 IPC/行业参考**。IPC-2221 等标准对字符尺寸给出的是通用指导而非唯一强制数值，实际可印刷能力以板厂当前工序为准。本文件中的嘉立创能力数值于 **2026-12-23** 对照其公开《字符设计规范》核对。
 

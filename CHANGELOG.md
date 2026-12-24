@@ -8,8 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- **Unified skill naming**: renamed `jlceda-pro-schematic` to `easyeda-pro-schematic` and `jlceda-pro-pcb` to `easyeda-pro-pcb` so all skills under `skills/` consistently use the `easyeda-pro-` prefix.
-- **Unified skill file naming**: renamed all remaining legacy-prefixed reference/helper files to the `easyeda_*` prefix (`easyeda_pro_api_pitfalls.md`, `easyeda_common_helpers.js`, `easyeda_pro_pcb_api_pitfalls.md`, `easyeda_pcb_helpers.js`, `easyeda_bom_dfm_api_notes.md`) and updated all repository references.
+- **Unified skill naming**: renamed the legacy-prefixed PCB and schematic skills so all skills under `skills/` consistently use the `easyeda-pro-` prefix.
+- **Unified skill file naming**: renamed all remaining legacy-prefixed reference/helper files to the `easyeda_*` prefix (`easyeda_pro_api_pitfalls.md`, `easyeda_common_helpers.js`, `easyeda_pro_pcb_api_pitfalls.md`, `easyeda_pcb_helpers.js`, `easyeda_bom_dfm_api_notes.md`, `easyeda_fabrication_reference.md`) and updated all repository references; manufacturing export `source` label now uses `easyeda-pro-cli`.
 
 ### Added
 - **`easyeda-pro-bom-dfm` skill** (`v0.1.0`): LCSC Basic-part substitution proposal workflow with explicit human approval and locked/protected-part guards; MOQ/stock-aware SMT feeder-change and Extended-part cost optimization; read-only PCB manufacturing snapshot export; one-click BOM / CPL / Gerber / DRC / stock / approved-plan verification; immutable release packaging with canonical BOM/CPL, native exports, manifest, SHA-256 checksums and offline reports.

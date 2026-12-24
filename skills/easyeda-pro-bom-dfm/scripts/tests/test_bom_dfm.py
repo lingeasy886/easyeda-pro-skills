@@ -172,7 +172,7 @@ def make_export(
     value = {
         "schemaVersion": 1,
         "exportedAt": "2026-01-01T00:00:00Z",
-        "source": "jlceda-pro-cli",
+        "source": "easyeda-pro-cli",
         "project": {"uuid": "PROJECT-TEST", "title": "Synthetic Test Project"},
         "board": {"uuid": "BOARD-TEST", "name": "Synthetic Board", "schematicUuid": "SCH-TEST", "pcbUuid": "PCB-TEST"},
         "pcb": {"uuid": "PCB-TEST", "parentProjectUuid": "PROJECT-TEST", "name": "Synthetic PCB"},

@@ -217,7 +217,7 @@ if (after?.uuid !== doc.uuid || after?.parentProjectUuid !== doc.parentProjectUu
 return {
   schemaVersion: 1,
   exportedAt: new Date().toISOString(),
-  source: 'jleda-pro-cli',
+  source: 'easyeda-pro-cli',
   project: {
     uuid: project?.uuid || doc.parentProjectUuid || '',
     title: project?.friendlyName || project?.name || '',

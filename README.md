@@ -103,7 +103,7 @@ easyeda-pro-skills/
     │   │   ├── layout_preview_and_confirmation.md # Visual layout-strategy review gate before placement commits or routing
     │   │   ├── simulation_and_si_workflow.md    # Built-in SPICE limits, PCB constraint checks and external post-layout SI workflow
     │   │   ├── simulation_tool_installation.md  # Open-source/free tool selection, installation and Gerber-based SI setup
-    │   │   ├── jlc_fabrication_reference.md     # Offline JLCPCB stackup/fabrication snapshot, calculator inputs and official URLs
+    │   │   ├── easyeda_fabrication_reference.md  # Offline JLCPCB stackup/fabrication snapshot, calculator inputs and official URLs
     │   │   ├── low_leakage.md                   # Optional high-impedance design notes
     │   │   ├── pcb_aesthetics_and_layout.md     # Alignment and assembly legends
     │   │   └── easyeda_pro_pcb_api_pitfalls.md  # Verified CLI conventions and failure modes
