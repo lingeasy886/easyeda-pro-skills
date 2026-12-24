@@ -19,8 +19,11 @@ Reads a live canvas snapshot exported by `export_pcb_routing_snapshot.js` and ch
   7. Signal-net trace width consistency (`signalWidthVariationsCount`), same-side routing under
      <=0402 R/C bodies (`trackUnderSmallPassiveCount`), 0603/0805 same-side under-body review
      candidates (`trackUnderMediumPassiveCount`), local meander / opposed return pairs
-     (`localMeanderPairsCount`), and track joint continuity (`brokenTrackJointsCount`:
-     collinear-offset butt joints, subtle kinks and dangling near-miss gaps)
+     (`localMeanderPairsCount`), track joint continuity (`brokenTrackJointsCount`:
+     collinear-offset butt joints, subtle kinks and dangling near-miss gaps), and via-detour
+     candidates (`viaDetourCandidates` / `redundantViaDetourCandidatesCount`: a middle via
+     connecting two different layers between two through-vias on the same signal net, where
+     a single-layer redirect may remove the middle via)
   8. Power/ground layer strategy summary (`powerRoutingSummary`): power-layer track share,
      ground track length by layer, and long outer-layer ground trace review candidates
   9. Optional differential-pair checks (`differentialPairChecks`) when `--spec` provides
@@ -1205,6 +1208,157 @@ def main():
             "pairedParallelPct": paired_pct, "thresholds": thresholds, "passed": passed,
         })
 
+    # (G7) Via-detour candidate audit (advisory review): find a middle via C on a
+    # signal net that connects one branch on layer La and another branch on layer Lb
+    # (La != Lb), with each branch tracing through degree-2 track nodes to another
+    # through-via A / B within a short span. Those are candidates where routing A-B
+    # directly on a single layer may eliminate middle via C.
+    via_detour_candidates = []
+
+    def _endpoint_near_via(pt, net_vias, tol=0.06):
+        px, py = pt
+        best = None
+        for v in net_vias:
+            dd = math.hypot(v["x"] - px, v["y"] - py)
+            if dd <= tol and (best is None or dd < best[0]):
+                best = (dd, v)
+        return best[1] if best else None
+
+    def _endpoint_in_same_net_pad(pt, net, layer):
+        px, py = pt
+        for pd in pads:
+            if pd.get("net") != net:
+                continue
+            if not (pd.get("isTh") or pd.get("layer") == layer):
+                continue
+            if pd["minX"] - 0.05 <= px <= pd["maxX"] + 0.05 and pd["minY"] - 0.05 <= py <= pd["maxY"] + 0.05:
+                return True
+        return False
+
+    signal_nets_for_via = sorted({
+        v["net"] for v in vias
+        if v.get("net") and v["net"] not in gnd_nets and is_signal_net(v["net"])
+    })
+    for net in signal_nets_for_via:
+        net_vias = [v for v in vias if v.get("net") == net]
+        if len(net_vias) < 2:
+            continue
+        net_tracks_by_layer = collections.defaultdict(list)
+        for tr in tracks_by_net.get(net, []):
+            net_tracks_by_layer[tr["layer"]].append(tr)
+        # build endpoint node map per layer with rounded keys (same tolerance style as node_edges)
+        layer_inc = {}
+        for layer, trs in net_tracks_by_layer.items():
+            inc = collections.defaultdict(list)
+            for tr in trs:
+                k1 = (round(tr["x1"] / 0.01), round(tr["y1"] / 0.01))
+                k2 = (round(tr["x2"] / 0.01), round(tr["y2"] / 0.01))
+                inc[k1].append(tr)
+                inc[k2].append(tr)
+            layer_inc[layer] = inc
+
+        def trace_branch(start_track, via_c):
+            layer = start_track["layer"]
+            inc = layer_inc[layer]
+            # find start endpoint near via C, go to far endpoint
+            d1 = math.hypot(start_track["x1"] - via_c["x"], start_track["y1"] - via_c["y"])
+            d2 = math.hypot(start_track["x2"] - via_c["x"], start_track["y2"] - via_c["y"])
+            if min(d1, d2) > 0.06:
+                return None
+            cur_tr = start_track
+            if d1 <= d2:
+                cur_pt = (start_track["x2"], start_track["y2"])
+            else:
+                cur_pt = (start_track["x1"], start_track["y1"])
+            path_len = 0.0
+            visited = set()
+            for _ in range(80):
+                tid = cur_tr["id"]
+                if tid in visited:
+                    return None
+                visited.add(tid)
+                path_len += math.hypot(cur_tr["x2"] - cur_tr["x1"], cur_tr["y2"] - cur_tr["y1"])
+                if path_len > 8.0:
+                    return None
+                other = _endpoint_near_via(cur_pt, net_vias)
+                if other is not None and other["id"] != via_c["id"]:
+                    return {"via": other, "len": path_len, "layer": layer}
+                if _endpoint_in_same_net_pad(cur_pt, net, layer):
+                    return None
+                k = (round(cur_pt[0] / 0.01), round(cur_pt[1] / 0.01))
+                # use nearest key tolerance: scan candidate keys near rounded key
+                next_trs = []
+                for kk in inc:
+                    if abs(kk[0] - k[0]) <= 2 and abs(kk[1] - k[1]) <= 2:
+                        for t2 in inc[kk]:
+                            if t2["id"] == tid:
+                                continue
+                            d_end = min(
+                                math.hypot(t2["x1"] - cur_pt[0], t2["y1"] - cur_pt[1]),
+                                math.hypot(t2["x2"] - cur_pt[0], t2["y2"] - cur_pt[1]),
+                            )
+                            if d_end <= 0.06:
+                                next_trs.append((d_end, t2))
+                # dedupe by track id
+                uniq = {}
+                for dd, t2 in next_trs:
+                    if t2["id"] not in uniq or dd < uniq[t2["id"]][0]:
+                        uniq[t2["id"]] = (dd, t2)
+                if len(uniq) != 1:
+                    return None
+                _, nxt = next(iter(uniq.values()))
+                # determine other endpoint of nxt relative to cur_pt
+                if math.hypot(nxt["x1"] - cur_pt[0], nxt["y1"] - cur_pt[1]) <= 0.06:
+                    cur_pt = (nxt["x2"], nxt["y2"])
+                else:
+                    cur_pt = (nxt["x1"], nxt["y1"])
+                cur_tr = nxt
+            return None
+
+        for via_c in net_vias:
+            branches = []
+            for layer, trs in net_tracks_by_layer.items():
+                for tr in trs:
+                    d1 = math.hypot(tr["x1"] - via_c["x"], tr["y1"] - via_c["y"])
+                    d2 = math.hypot(tr["x2"] - via_c["x"], tr["y2"] - via_c["y"])
+                    if min(d1, d2) <= 0.06:
+                        br = trace_branch(tr, via_c)
+                        if br:
+                            branches.append(br)
+            # look for two branches on different layers reaching two distinct other vias
+            for i in range(len(branches)):
+                for j in range(i + 1, len(branches)):
+                    ba, bb = branches[i], branches[j]
+                    if ba["layer"] == bb["layer"]:
+                        continue
+                    va, vb = ba["via"], bb["via"]
+                    if va["id"] == vb["id"]:
+                        continue
+                    direct = math.hypot(va["x"] - vb["x"], va["y"] - vb["y"])
+                    via_detour_candidates.append({
+                        "net": net,
+                        "middleVia": [via_c["x"], via_c["y"]],
+                        "viaA": [va["x"], va["y"]],
+                        "viaB": [vb["x"], vb["y"]],
+                        "layers": sorted([ba["layer"], bb["layer"]]),
+                        "branchLenMm": [round(ba["len"], 2), round(bb["len"], 2)],
+                        "chainLenMm": round(ba["len"] + bb["len"], 2),
+                        "directDistMm": round(direct, 2),
+                        "reason": "middle_via_between_two_layers_can_likely_be_removed",
+                    })
+            # de-dup same middle via if multiple branches; keep shortest chain
+        # dedupe candidates by (net, middleVia, viaA, viaB)
+        # (done later after loop)
+    seen_detour = set()
+    dedup_detours = []
+    for cand in sorted(via_detour_candidates, key=lambda c: (c["net"], c["chainLenMm"])):
+        key = (cand["net"], tuple(cand["middleVia"]), tuple(sorted([tuple(cand["viaA"]), tuple(cand["viaB"])])))
+        if key in seen_detour:
+            continue
+        seen_detour.add(key)
+        dedup_detours.append(cand)
+    via_detour_candidates = dedup_detours
+
     # =========================================================================
     # 5C. POWER / GROUND LAYER STRATEGY & OUTER GROUND TRACE REVIEW
     # =========================================================================
@@ -1479,6 +1633,7 @@ def main():
             "brokenTrackJointsCount": len(broken_track_joints),
             "localMeanderPairsCount": len(local_meander_pairs),
             "differentialPairViolationsCount": sum(1 for d in differential_pair_checks if not d["passed"]),
+            "redundantViaDetourCandidatesCount": len(via_detour_candidates),
             "powerLayerTrackSharePct": power_routing_summary["powerLayerTrackSharePct"],
             "outerGroundLongTracksCount": len(outer_ground_long_tracks),
             "outerGroundPourCandidatesCount": len(outer_ground_pour_candidates),
@@ -1512,6 +1667,7 @@ def main():
             "trackUnderMediumPassives": track_under_medium_passives,
             "brokenTrackJoints": broken_track_joints,
             "differentialPairChecks": differential_pair_checks,
+            "viaDetourCandidates": via_detour_candidates,
             "localMeanderPairs": local_meander_pairs,
             "powerRoutingSummary": power_routing_summary,
             "offCenterPadExits": off_center_pad_exits,
@@ -1619,6 +1775,9 @@ def main():
             print(f"      JOINT: {x['type']} {x['net']} L{x['layer']} angle={x['angleDeg']}deg lens={x['lensMm']} @ {x['pos']}")
         else:
             print(f"      JOINT: {x['type']} {x['net']} L{x['layer']} centerGap={x['gapToCenterlineMm']}mm @ {x['endpoint']}")
+    print(f"  Redundant-via detour candidates:      {c['redundantViaDetourCandidatesCount']}")
+    for x in via_detour_candidates[:15]:
+        print(f"      VIA3:  {x['net']:12s} middle={x['middleVia']} A={x['viaA']} B={x['viaB']} layers={x['layers']} chain={x['chainLenMm']}mm direct={x['directDistMm']}mm")
     if differential_pair_checks:
         print(f"  Differential pair checks ({len(differential_pair_checks)} pairs, violations={c['differentialPairViolationsCount']}):")
         for x in differential_pair_checks:
