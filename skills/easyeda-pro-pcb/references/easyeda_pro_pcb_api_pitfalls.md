@@ -18,7 +18,7 @@ env -u ELECTRON_RUN_AS_NODE '/Applications/嘉立创EDA(专业版).app/Contents/
 
 ## 几何、单位、图层
 
-- [辅助函数](../scripts/jlceda_pcb_helpers.js) 用 mm；所测图元位置和尺寸用 mil，`mm = mil × 0.0254`，Y 向上。`pcb_Layer.getStackup()` 与 `pcb_Drc.getCurrentRuleConfiguration()` 分别看各自的 `unit`。不要套用到文档源码或 `Poured` 内部路径。
+- [辅助函数](../scripts/easyeda_pcb_helpers.js) 用 mm；所测图元位置和尺寸用 mil，`mm = mil × 0.0254`，Y 向上。`pcb_Layer.getStackup()` 与 `pcb_Drc.getCurrentRuleConfiguration()` 分别看各自的 `unit`。不要套用到文档源码或 `Poured` 内部路径。
 - `pcb_Primitive.getPrimitivesBBox([id])` 返回含线宽的包络，板外连接器会包含外伸部分。旋转后用 `pcb_PrimitiveComponent.getAllPinsByPrimitiveId(id)` 读回实际 pad、网络和位置；多焊盘同号时保留数组。封装焊盘的 `getState_Hole()` 与独立焊盘读数可能存在比例差，孔径以最终 Excellon 的单位、刀表及坐标交叉确认。
 - `pcb_MathPolygon.createPolygon(['R', xLeft, yTop, width, height, 0, radius])` 在实测路径下正 Y 位于上方，矩形从左上向下延伸；`[x,y,'L',x2,y2,...]` 实测同坐标系。不要看到底层 SVG 注释就统一取反。大批量前用已知尺寸试画、量包络、回滚；成品核对 GKO。圆头槽半径取半槽宽，输入端点为外端，不是圆心。
 - 顶/底铜 1/2，丝印 3/4，阻焊 5/6，锡膏 7/8，装配 9/10，板框 11，多层焊盘 12，文档 13，机械 14。其他层查 `EPCB_LayerId`。外板框用 11 层闭合 `Polyline`，确定后立即锁定（`primitiveLock: true`）。**板内非金属化铣槽/开槽必须用多层（`EPCB_LayerId.MULTI = 12`）的 `pcb_PrimitiveFill` 创建为“挖槽区域”（Board Cutout）**并锁定，不可仅用 11 层 `Polyline` 闭环代替（否则 3D 视图不会真正镂空打穿）。图纸中的功能分区、高阻区、接插件预期定位等辅助参考信息画在文档层（13），方便布局布线时直接校对。

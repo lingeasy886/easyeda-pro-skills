@@ -86,9 +86,9 @@ easyeda-pro-skills/
     │   │   ├── change_preview_and_confirmation.md # Image-based target preview and execution approval gate
     │   │   ├── rules_and_aesthetics.md          # Engineering, visual rules and delivery checklist
     │   │   ├── independent_review.md            # Read-only reviewer brief and verdict criteria
-    │   │   └── jlceda_pro_api_pitfalls.md       # Empirically verified EasyEDA Pro CLI/API pitfalls & enums
+    │   │   └── easyeda_pro_api_pitfalls.md      # Empirically verified EasyEDA Pro CLI/API pitfalls & enums
     │   └── scripts/
-    │       ├── jlceda_common_helpers.js         # Reusable schematic builder helpers (bypassCap, gndSide, netLbl, markNoConnect, drawTable, drawBlockNode, placeLogo, replaceTitleBlockLogo)
+    │       ├── easyeda_common_helpers.js        # Reusable schematic builder helpers (bypassCap, gndSide, netLbl, markNoConnect, drawTable, drawBlockNode, placeLogo, replaceTitleBlockLogo)
     │       ├── verify_and_export.js             # Project-agnostic DRC, netlist, BOM, geometry scan & official PNG ZIP exporter
     │       └── audit_schematic.py               # Automated Quality Gate auditor (DRC / netlist / body-cross / parallel / LCSC stock)
     ├── easyeda-pro-pcb/
@@ -106,9 +106,9 @@ easyeda-pro-skills/
     │   │   ├── jlc_fabrication_reference.md     # Offline JLCPCB stackup/fabrication snapshot, calculator inputs and official URLs
     │   │   ├── low_leakage.md                   # Optional high-impedance design notes
     │   │   ├── pcb_aesthetics_and_layout.md     # Alignment and assembly legends
-    │   │   └── jlceda_pro_pcb_api_pitfalls.md   # Verified CLI conventions and failure modes
+    │   │   └── easyeda_pro_pcb_api_pitfalls.md  # Verified CLI conventions and failure modes
     │   └── scripts/
-    │       ├── jlceda_pcb_helpers.js            # Millimeter layout helpers and command groups
+    │       ├── easyeda_pcb_helpers.js           # Millimeter layout helpers and command groups
     │       ├── verify_pcb.js                    # Active PCB DRC, ratlines, component pads and DFM availability
     │       ├── compare_pcb_nets.py              # Protel2, PCB and optional flying-probe comparison
     │       └── check_simulation_tools.sh        # Read-only check of local SPICE/openEMS simulation tool prerequisites
@@ -120,7 +120,7 @@ easyeda-pro-skills/
         │   ├── feeder_change_cost_model.md      # Feeder / Extended-part / MOQ cost model and solver notes
         │   ├── manufacturing_checks.md          # BOM / CPL / Gerber / DRC / stock / approval gates
         │   ├── release_package_spec.md          # Release tree, manifest, checksums and handoff checklist
-        │   └── jlceda_bom_dfm_api_notes.md      # Verified JLCEDA Pro BOM/CPL/Gerber and LCSC API notes
+        │   └── easyeda_bom_dfm_api_notes.md     # Verified JLCEDA Pro BOM/CPL/Gerber and LCSC API notes
         └── scripts/
             ├── bom_dfm.py                       # queries / search / plan / approve / collect / verify / package / release
             ├── export_manufacturing.js          # Read-only PCB snapshot + native BOM/CPL/Gerber exporter

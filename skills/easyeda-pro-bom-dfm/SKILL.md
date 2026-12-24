@@ -190,4 +190,4 @@ python3 <SKILL_DIR>/scripts/bom_dfm.py release \
 - [飞达换线成本模型](references/feeder_change_cost_model.md)
 - [BOM / CPL / Gerber 核验细则](references/manufacturing_checks.md)
 - [发布包规范](references/release_package_spec.md)
-- [JLCEDA Pro BOM/DFM API 实测记录](references/jlceda_bom_dfm_api_notes.md)
+- [JLCEDA Pro BOM/DFM API 实测记录](references/easyeda_bom_dfm_api_notes.md)

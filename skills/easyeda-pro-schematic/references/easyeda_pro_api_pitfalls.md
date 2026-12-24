@@ -76,7 +76,7 @@ Battle-tested pitfalls and exact verified workarounds for **JLCEDA Pro V4.x** (`
   - Official system sheet symbols (`libraryType: '3'`, `type: 20`):
     - `Sheet-Symbol_A4`: `symbolUuid = 'f2baecf085944dad81faf9a0fd6bfcea'` (title-block logo cell `[458..678] × [10..50]` in Y-up editor coords, `220 × 40`)
     - `Sheet-Symbol_A3`: `symbolUuid = '6f8cc47a30c240bbb979c211cee8d9f2'` (title-block logo cell `[943..1163] × [10..50]` in Y-up editor coords, `220 × 40`)
-  - Verified API chain (encapsulated in `replaceTitleBlockLogo()` in `jlceda_common_helpers.js`):
+  - Verified API chain (encapsulated in `replaceTitleBlockLogo()` in `easyeda_common_helpers.js`):
     1. `eda.lib_Symbol.copy(baseSymUuid, sysLib, personalLib, [], customName)`
     2. `eda.lib_Symbol.openInEditor(symUuid, personalLib)` → `eda.sch_PrimitiveObject.getAll()` → `delete` built-in `"嘉立创EDA"` `OBJ` → `eda.sch_PrimitiveObject.create(transparentPngDataUri, drawX, drawY, drawW, drawH, 0, false, 'logo.png')` → `eda.sch_Document.save()` → `closeDocument(symTab)`
     3. `eda.lib_Device.create(personalLib, customName, [], { symbolUuid: symUuid, symbolType: 20 }, ..., { designator: '', addIntoBom: false, addIntoPcb: false, otherProperty })`
@@ -84,5 +84,5 @@ Battle-tested pitfalls and exact verified workarounds for **JLCEDA Pro V4.x** (`
   - Result: `"嘉立创EDA"` is permanently replaced inside the symbol itself (`0` overlay objects, `0` white patch, `100%` alpha transparency preserved, `0` DRC warnings).
 - **Mode 2 — Standalone / Cover-Page LOGO (`placeLogo`)**:
   - **API**: `await eda.sch_PrimitiveObject.create(dataUri, startX, startY, width, height, 0, false, 'logo.png')` where `dataUri` is `'data:image/png;base64,...'` (keep original RGBA alpha intact; `startY` is the **top** edge and the image extends downward to `startY - height`).
-  - Always use `placeLogo(dataUri, x, yTop, maxW, maxH, imgW, imgH, fileName, opts)` in `jlceda_common_helpers.js`: auto-parses natural `(w, h)` via `atob` + `Uint8Array`, scales uniformly (`< 0.1%` distortion), applies inner padding (`3u`), and centers inside `(x, yTop, maxW, maxH)`.
+  - Always use `placeLogo(dataUri, x, yTop, maxW, maxH, imgW, imgH, fileName, opts)` in `easyeda_common_helpers.js`: auto-parses natural `(w, h)` via `atob` + `Uint8Array`, scales uniformly (`< 0.1%` distortion), applies inner padding (`3u`), and centers inside `(x, yTop, maxW, maxH)`.
   - Include `eda.sch_PrimitiveObject.getAll()` → `delete(...)` inside `initPage()`'s `wipeAll()` so repeated builds never stack duplicate standalone logos.

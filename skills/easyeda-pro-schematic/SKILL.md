@@ -35,11 +35,11 @@ Follow Stages 1–8 after connection to build or polish schematics in **JLCEDA P
 4. **Never claim a visual fix worked without inspecting the official exported PNGs**: Always export via `eda.sch_ManufactureData.getPngFile()` (never trust cached viewport screenshots) and visually inspect both full pages and zoomed crops of modified regions.
 5. **Default Theme-Adaptive Colors**: Always pass `color = null` / `textColor = null` (`fillStyle = 'None'`) for module boxes, titles, and routine PCB notes so JLCEDA Pro auto-adapts cleanly across dark editor mode and white print mode. Reserve custom highlight colors (amber/red) strictly for explicit Warning/Caution callouts.
 6. **Language Matching for Directories, Diagrams, Titles & Remarks**: Unless the user explicitly mandates a specific language, query `await eda.sys_I18n.getCurrentLanguage()` (fallback: host OS locale) and write all **Sheet Directory tables, System Block Diagrams, Power Trees, module box titles, revision logs, and PCB/engineering remarks** in that language (e.g., Simplified Chinese for `zh-Hans`; English for `en`). Keep electrical net names (e.g., `SIGNAL_A`, `+3.3V`), designators (e.g., `U1`, `R1`), and SI units (`10kΩ`, `100nF`) in universal ASCII engineering notation.
-7. **Drawer / Author Name in Title Blocks & Revision Tables**: Never hardcode an AI assistant name (e.g., `"Antigravity"`) in the title block `Drawed` field or revision table author column. Always resolve the author via `eda.sys_Environment.getUserInfo()` (`nickname || username`), and if unavailable (e.g., offline / not logged in), fall back to the **current computer name** (`scutil --get ComputerName` on macOS, `%COMPUTERNAME%` on Windows, `hostname` on Linux) — or use the helper `getDrawerName(HOST_COMPUTER_NAME)` in `scripts/jlceda_common_helpers.js`.
+7. **Drawer / Author Name in Title Blocks & Revision Tables**: Never hardcode an AI assistant name (e.g., `"Antigravity"`) in the title block `Drawed` field or revision table author column. Always resolve the author via `eda.sys_Environment.getUserInfo()` (`nickname || username`), and if unavailable (e.g., offline / not logged in), fall back to the **current computer name** (`scutil --get ComputerName` on macOS, `%COMPUTERNAME%` on Windows, `hostname` on Linux) — or use the helper `getDrawerName(HOST_COMPUTER_NAME)` in `scripts/easyeda_common_helpers.js`.
 8. **Company / Team LOGO (True Native Title-Block Replacement, Zero Overlay, Zero Stretching, Preserve Transparency)**: Keep JLCEDA Pro's default branding unless the user provides or specifies a custom company/team LOGO. When specified:
    - Persist the original file inside the project at `eda/assets/logo.<ext>` (prefer transparent RGBA PNG).
    - **Strictly preserve PNG alpha transparency**: NEVER composite/flatten a transparent PNG onto a solid white (`#FFFFFF`) or opaque canvas unless the user explicitly asks for an opaque badge (if the PNG has excessive empty transparent margins, tightly crop only empty `alpha == 0` edges while keeping the background 100% transparent).
-   - **True native title-block replacement (NEVER overlay on top of `"嘉立创EDA"`!)**: To place a custom LOGO in the title block's bottom-left logo cell, use `replaceTitleBlockLogo(...)` in `scripts/jlceda_common_helpers.js`: clone the official `Sheet-Symbol_<A4|A3>` into the personal library (`lib_Symbol.copy`), open it in Symbol Editor (`lib_Symbol.openInEditor`), **delete the built-in `"嘉立创EDA"` `OBJ`**, embed the user's transparent PNG centered with exact natural aspect ratio inside the `220×40` cell (`padding = 4u`), save, create a matching `symbolType: 20` Sheet Device (`lib_Device.create`), replace the schematic page's `sheet` component (preserving all title-block metadata), save, and **close + reopen the schematic tab** so the new BLOB renders cleanly (`0` floating overlay objects, `0` DRC warnings, dragging cannot reveal `"嘉立创EDA"`).
+   - **True native title-block replacement (NEVER overlay on top of `"嘉立创EDA"`!)**: To place a custom LOGO in the title block's bottom-left logo cell, use `replaceTitleBlockLogo(...)` in `scripts/easyeda_common_helpers.js`: clone the official `Sheet-Symbol_<A4|A3>` into the personal library (`lib_Symbol.copy`), open it in Symbol Editor (`lib_Symbol.openInEditor`), **delete the built-in `"嘉立创EDA"` `OBJ`**, embed the user's transparent PNG centered with exact natural aspect ratio inside the `220×40` cell (`padding = 4u`), save, create a matching `symbolType: 20` Sheet Device (`lib_Device.create`), replace the schematic page's `sheet` component (preserving all title-block metadata), save, and **close + reopen the schematic tab** so the new BLOB renders cleanly (`0` floating overlay objects, `0` DRC warnings, dragging cannot reveal `"嘉立创EDA"`).
    - **Standalone / cover-sheet LOGO**: When placing a LOGO outside the title block (e.g., on `00_Index_BlockDiagram` header), use `placeLogo(...)` (auto-parses natural PNG/JPEG/SVG `(w, h)`, scales uniformly with inner padding, and centers — never stretches to `maxW × maxH`).
    - **Dark-mode contrast check**: If a transparent PNG uses dark ink (e.g., black/dark-navy text), do NOT silently add a white backing box — keep it transparent (which prints sharply on white PDF/PNG export) and ask if the user has a light-ink/white-text transparent LOGO variant for dark-mode canvas viewing.
 9. **Minimum-change editing for 改图 only (never a constraint on overall design changes)**:
@@ -118,7 +118,7 @@ This stage is required before any feedback-driven change to an existing schemati
    - **≥ 4 circuit sheets**: Split into **2 dedicated front sheets**:
      - **Page 1 (`00_Index`)**: Sheet Directory Table, Revision History, Key Electrical Specs, Naming/Grounding Conventions & PCB DFX Summary;
      - **Page 2 (`01_System_Block_Diagram`)**: Full-sheet System Architecture Block Diagram, Power Tree & Cross-Sheet Bus Map.
-   - **Non-Electrical Primitives Only (0 DRC / 0 BOM Pollution)**: Draw index tables and block diagrams strictly with graphic primitives (`drawTable`, `drawBlockNode`, `drawFlowArrow` in `jlceda_common_helpers.js`, backed by `sch_PrimitiveRectangle` / `sch_PrimitivePolygon` / `sch_PrimitiveText` with default `null` colors) — **never** use `sch_PrimitiveWire`, electrical pins, or `NetLabel` on cover/diagram pages.
+   - **Non-Electrical Primitives Only (0 DRC / 0 BOM Pollution)**: Draw index tables and block diagrams strictly with graphic primitives (`drawTable`, `drawBlockNode`, `drawFlowArrow` in `easyeda_common_helpers.js`, backed by `sch_PrimitiveRectangle` / `sch_PrimitivePolygon` / `sch_PrimitiveText` with default `null` colors) — **never** use `sch_PrimitiveWire`, electrical pins, or `NetLabel` on cover/diagram pages.
    - **Language Consistency**: Match the JLCEDA Pro UI language or current OS system locale for all directory tables, block diagrams, power trees, titles, and remarks, unless the user explicitly specifies another language.
 3. Group circuits on every functional sheet into clear blocks wrapped by **grid-aligned rectangles**:
    - Unified outer silhouette across pages (e.g., `x: 20..1620`, `yTop: 1110`);
@@ -126,7 +126,7 @@ This stage is required before any feedback-driven change to an existing schemati
    - Pass `fixedBox` into `endBlock(...)` to assert zero content overflow, and use default colors (`color = null`, `fillStyle = 'None'`, `textColor = null`).
 
 ### Stage 4 — Component Placement, Pin Measurement & Polarity Verification
-- Reuse the battle-tested helpers in [scripts/jlceda_common_helpers.js](./scripts/jlceda_common_helpers.js).
+- Reuse the battle-tested helpers in [scripts/easyeda_common_helpers.js](./scripts/easyeda_common_helpers.js).
 - Align origins & flags to `snap5` (eliminates half-grid steps while keeping `NETOBJECTONGRID = 0`).
 - **Never guess pin coordinates**: immediately call `eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(id)` after placing each part, and wire from measured pins.
 - **Always normalize polarized/directional parts** (diodes, TVS, MOSFETs, electrolytic caps, headers) with `orientPin(desig, pinA, pinB, mode)` right after placement.
@@ -159,10 +159,10 @@ Activate a page of each in-scope schematic in turn. Run the following once per s
 # 1. Run DRC + netlist + BOM + geometry scan + official PNG ZIP export
 env -u ELECTRON_RUN_AS_NODE "/Applications/嘉立创EDA(专业版).app/Contents/MacOS/LCEDA-Pro" invoke \
   --session <SESSION_ID> \
-  --code-file <SKILL_DIR>/scripts/verify_and_export.js > /tmp/jlceda_verify.json
+  --code-file <SKILL_DIR>/scripts/verify_and_export.js > /tmp/easyeda_verify.json
 
 # 2. Unpack PNGs + netlist and produce review-input.json on automated success
-python3 <SKILL_DIR>/scripts/audit_schematic.py /tmp/jlceda_verify.json --out-dir ./eda/exports/<revision>/<schematic>
+python3 <SKILL_DIR>/scripts/audit_schematic.py /tmp/easyeda_verify.json --out-dir ./eda/exports/<revision>/<schematic>
 ```
 
 Stop on a failed command, incomplete evidence, or any non-zero result below. The script does not grant design approval.
@@ -210,7 +210,7 @@ Passing automated checks (Stage 6) does not guarantee a neat, readable schematic
 - **Engineering Rules, Aesthetics & Delivery Checklist**: [references/rules_and_aesthetics.md](./references/rules_and_aesthetics.md)
 - **Change-Intent Visual Preview & Confirmation Gate**: [references/change_preview_and_confirmation.md](./references/change_preview_and_confirmation.md)
 - **Optional User-Confirmed Simulation Verification**: [references/simulation_verification.md](./references/simulation_verification.md)
-- **JLCEDA Pro API Pitfalls, Verified Enums & Wipe/Align Recipes**: [references/jlceda_pro_api_pitfalls.md](./references/jlceda_pro_api_pitfalls.md)
-- **Reusable Builder Helper Library**: [scripts/jlceda_common_helpers.js](./scripts/jlceda_common_helpers.js)
+- **JLCEDA Pro API Pitfalls, Verified Enums & Wipe/Align Recipes**: [references/easyeda_pro_api_pitfalls.md](./references/easyeda_pro_api_pitfalls.md)
+- **Reusable Builder Helper Library**: [scripts/easyeda_common_helpers.js](./scripts/easyeda_common_helpers.js)
 - **Generic Verification & Official Export Script**: [scripts/verify_and_export.js](./scripts/verify_and_export.js)
 - **Automated Quality Gate Auditor**: [scripts/audit_schematic.py](./scripts/audit_schematic.py)

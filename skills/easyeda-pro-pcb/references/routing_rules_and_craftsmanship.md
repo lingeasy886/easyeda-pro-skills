@@ -158,6 +158,6 @@
    - **局部回绕检查**：检查 `localMeanderPairsCount == 0`、零锯齿/零重复叠线，禁止局部来回乱绕；
    - **差分对检查**：核对差分对管理中逐对定义与生效规则、差分对布线（Alt+D）同步并行及等长补偿记录；`--spec` 提供 `differentialPairs` 时要求 `differentialPairChecks` 全部 PASS；
    - **缝合/回流/散热孔检查**：确认 `gndStitchingViasCount` 充足且按关键信号/连接器/热源区域加密，`unusedViasCount == 0`；
-   - **API 写入顺序**：在 JLCEDA Pro 中先创建全部过孔、再创建全部导线（见 [API 实测记录](jlceda_pro_pcb_api_pitfalls.md)）。
+   - **API 写入顺序**：在 JLCEDA Pro 中先创建全部过孔、再创建全部导线（见 [API 实测记录](easyeda_pro_pcb_api_pitfalls.md)）。
 6. **写板后独立画布体检（Live Canvas Verification）**：
    - 使用 [export_pcb_routing_snapshot.js](../scripts/export_pcb_routing_snapshot.js) 从活动 PCB 只读导出真实导线、过孔、焊盘、铺铜、槽口与实时 DRC 规则快照，再用 [audit_routing_quality.py](../scripts/audit_routing_quality.py) 离线执行规则合规与国际走线工艺体检（支持 `--spec` 传入项目专属跨隔离域最小净距与零过孔约束），逐项核查并定点精修。
