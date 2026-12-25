@@ -17,10 +17,13 @@ from typing import Any, Callable
 from .common import (
     DFMError,
     b64decode_strict,
+    export_identity,
     natural_key,
     normalize_export_components,
     now_iso,
+    valid_timestamp,
     sha256_bytes,
+    sha256_json,
     sort_refs,
     unwrap_export,
 )
@@ -114,8 +117,6 @@ def _parse_float(value: Any) -> float | None:
     text = str(value).strip()
     if not text:
         return None
-    text = text.replace(",", "")
-    text = re.sub(r"(?i)\s*(mm|mil|inch|in)$", "", text).strip()
     try:
         number = float(text)
     except ValueError:
@@ -124,12 +125,29 @@ def _parse_float(value: Any) -> float | None:
 
 
 def _normalize_layer(value: Any) -> str | None:
-    text = _header_norm(value)
-    if text in {"t", "top", "toplayer", "component", "componentside", "顶层", "正面"} or text.startswith("top") or "顶层" in text:
+    text = re.sub(r'[\s_-]+', '', str(value)).lower()
+    if text in {"t", "top", "toplayer", "topside", "component", "componentside", "顶层", "正面"}:
         return "top"
-    if text in {"b", "bottom", "bot", "bottomlayer", "solderside", "底层", "背面"} or text.startswith("bottom") or "底层" in text:
+    if text in {"b", "bottom", "bot", "bottomlayer", "bottomside", "solderside", "底层", "背面"}:
         return "bottom"
     return None
+
+
+def _drill_waiver_supported(export: dict[str, Any]) -> bool:
+    evidence = export.get('drillEvidence')
+    if not isinstance(evidence, dict) or not all(
+        type(evidence.get(key)) is int and evidence[key] == 0
+        for key in ('viaCount', 'standaloneHolePadCount')
+    ):
+        return False
+    for part in export['components']:
+        pads = part.get('pads')
+        if (part.get('mountType') != 'SMT' or not isinstance(pads, list) or not pads
+                or any(type(part.get(key)) is not int for key in ('padCount', 'holePadCount', 'smdPadCount'))
+                or part['holePadCount'] != 0 or part['smdPadCount'] != len(pads) or part['padCount'] != len(pads)
+                or any(not isinstance(p, dict) or type(p.get('hole')) not in (int, float) or p['hole'] != 0 for p in pads)):
+            return False
+    return bool(export['components'])
 
 
 # ---------------------------------------------------------------------------
@@ -152,11 +170,16 @@ def parse_cpl(data: bytes) -> tuple[list[dict[str, Any]], list[str], str]:
         norm = _header_norm(name)
         for field, aliases in CPL_HEADER_ALIASES.items():
             if norm in aliases or any(norm == _header_norm(a) for a in aliases):
+                if field in columns and field in ('designator', 'x', 'y', 'layer', 'rotation', 'lcsc'):
+                    raise DFMError(f'CPL has ambiguous columns for {field}.')
                 columns.setdefault(field, idx)
                 break
     missing = [f for f in ("designator", "x", "y", "layer", "rotation") if f not in columns]
     if missing:
         raise DFMError(f"CPL is missing required column(s): {', '.join(missing)}. Header: {header}")
+    for field in ('x', 'y'):
+        if re.search(r'\b(mil|inch|in)\b', header[columns[field]], re.I):
+            raise DFMError('Export CPL coordinates in mm.')
     out: list[dict[str, Any]] = []
     for line_no, row in enumerate(rows[1:], start=2):
         def cell(field: str) -> str:
@@ -169,7 +192,8 @@ def parse_cpl(data: bytes) -> tuple[list[dict[str, Any]], list[str], str]:
             continue
         if "," in ref_raw or re.search(r"\s", ref_raw):
             raise DFMError(f"CPL line {line_no}: designator '{ref_raw}' is not a single reference.")
-        x, y, rot = _parse_float(cell("x")), _parse_float(cell("y")), _parse_float(cell("rotation"))
+        x, y = (_parse_float(re.sub(r'(?i)\s*mm$', '', cell(k))) for k in ('x', 'y'))
+        rot = _parse_float(cell('rotation'))
         if x is None or y is None or rot is None:
             raise DFMError(f"CPL line {line_no} ({ref_raw}): non-numeric X/Y/rotation.")
         layer = _normalize_layer(cell("layer"))
@@ -204,9 +228,11 @@ def parse_native_bom(data: bytes) -> tuple[list[dict[str, Any]] | None, list[str
         norm = _header_norm(name)
         for field, aliases in NATIVE_BOM_ALIASES.items():
             if norm in aliases:
+                if field in columns and field in ('designator', 'lcsc', 'quantity'):
+                    return None, [f'Native BOM has ambiguous columns for {field}.']
                 columns.setdefault(field, idx)
                 break
-    if "designator" not in columns or "lcsc" not in columns:
+    if not {'designator', 'lcsc', 'quantity'} <= columns.keys():
         return None, ["Native BOM columns are not recognized; canonical BOM was built from the structured PCB snapshot."]
     out: list[dict[str, Any]] = []
     for row in rows[1:]:
@@ -215,13 +241,13 @@ def parse_native_bom(data: bytes) -> tuple[list[dict[str, Any]] | None, list[str
             return str(row[idx]).strip() if idx is not None and idx < len(row) else ""
 
         refs = [r for r in re.split(r"[,;\s]+", cell("designator")) if r]
-        if not refs:
-            continue
-        qty = _parse_float(cell("quantity"))
+        qty = cell('quantity')
+        if not refs or not re.fullmatch(r'[0-9]+', qty) or int(qty) < 1:
+            return None, ['Native BOM has an empty designator or invalid quantity.']
         out.append(
             {
                 "refs": refs,
-                "quantity": int(qty) if qty is not None else len(refs),
+                "quantity": int(qty),
                 "lcsc": normalize_code(cell("lcsc")),
                 "comment": cell("comment"),
                 "footprint": cell("footprint"),
@@ -603,12 +629,15 @@ def _native_payload(export: dict[str, Any], key: str, col: _Collector) -> bytes 
     if payload is None:
         col.error(f"MISSING_{key.upper()}", f"Export has no `{key}` payload.")
         return None
-    if not isinstance(payload, dict) or not payload.get("ok"):
+    if not isinstance(payload, dict) or payload.get('ok') is not True:
         err = payload.get("error") if isinstance(payload, dict) else "not an object"
         col.error(f"MISSING_{key.upper()}", f"Official {key} export is missing or failed: {err}")
         return None
     try:
-        return b64decode_strict(payload.get("base64"), f"{key} base64")
+        data = b64decode_strict(payload.get('base64'), f'{key} base64')
+        if not data or ('size' in payload and payload['size'] != len(data)):
+            raise DFMError(f'Empty or inconsistent {key} payload size.')
+        return data
     except DFMError as exc:
         col.error(f"INVALID_{key.upper()}", str(exc))
         return None
@@ -685,6 +714,7 @@ def verify_manufacturing(
     raw_spec: dict[str, Any] | None,
     *,
     approved_plan: dict[str, Any] | None = None,
+    for_release: bool = False,
     cache_dir: str | Path | None = None,
     offline: bool = False,
     check_stock: bool = False,
@@ -696,70 +726,66 @@ def verify_manufacturing(
     spec = normalize_spec(raw_spec)
     checks_spec = spec["checks"]
     build_qty = spec["buildQuantity"]
+    incomplete = col.error if for_release else col.warn
 
     if not spec["revision"]:
         col.error("MISSING_REVISION", "Spec revision is required for a release-quality verification.")
-    if not export.get("exportedAt"):
-        col.warn("MISSING_EXPORT_TIME", "Export has no exportedAt timestamp.")
+    if not valid_timestamp(export.get('exportedAt')):
+        incomplete('MISSING_EXPORT_TIME', 'Expected an ISO exportedAt timestamp with a time zone.')
 
     # Identity expectations
-    identity_actual = {
-        "projectUuid": str((export.get("project") or {}).get("uuid") or ""),
-        "boardUuid": str((export.get("board") or {}).get("uuid") or ""),
-        "pcbUuid": str((export.get("pcb") or {}).get("uuid") or export.get("pcbUuid") or ""),
-    }
+    identity_actual, missing_links, conflicts = export_identity(export)
     identity_expected = spec.get("identity") or {}
     identity_mismatches = []
     for key, expected in identity_expected.items():
         if expected and identity_actual.get(key) != expected:
             identity_mismatches.append({"field": key, "expected": expected, "actual": identity_actual.get(key)})
             col.error("IDENTITY_MISMATCH", f"Export {key} does not match spec: expected {expected}, got {identity_actual.get(key)}.")
-    if not identity_actual["pcbUuid"]:
+    if not identity_actual["pcbUuid"].strip():
         col.error("MISSING_PCB_ID", "Export has no PCB UUID.")
-    if not identity_actual["projectUuid"]:
-        col.warn("MISSING_PROJECT_ID", "Export has no project UUID.")
+    for field, code in (("projectUuid", "MISSING_PROJECT_ID"), ("boardUuid", "MISSING_BOARD_ID")):
+        if not identity_actual[field].strip():
+            incomplete(code, f"Export has no {field}.")
+    for field in missing_links:
+        incomplete('MISSING_IDENTITY_LINK', f'Export has no {field}.')
+    for field in conflicts:
+        col.error('IDENTITY_MISMATCH', f'Inconsistent export relationship for {field}.')
 
     for message in export.get("exportErrors") or []:
         col.error("EXPORT_ERROR", str(message))
 
     # ---- Electrical checks ----
     electrical = export.get("electricalChecks") if isinstance(export.get("electricalChecks"), dict) else {}
-    drc_info: dict[str, Any] = {"required": bool(checks_spec.get("requireDrcPass")), "passed": None}
-    if checks_spec.get("requireDrcPass", True):
-        if not electrical:
-            col.error("MISSING_ELECTRICAL_CHECKS", "Export has no PCB DRC/ratline evidence.")
-        else:
-            drc = electrical.get("drc") if isinstance(electrical.get("drc"), dict) else {}
-            drc_ok = bool(electrical.get("drcPassed")) and drc.get("state") == "passed" and drc.get("failedItems") == 0 and drc.get("totalCount") == 0
-            drc_info.update(
-                {
-                    "passed": drc_ok,
-                    "state": drc.get("state"),
-                    "failedItems": drc.get("failedItems"),
-                    "totalCount": drc.get("totalCount"),
-                    "ruleConfiguration": export.get("ruleConfiguration"),
-                }
-            )
-            if not drc_ok:
-                col.error("DRC_FAILED", f"PCB DRC did not pass cleanly (state={drc.get('state')}, failedItems={drc.get('failedItems')}, totalCount={drc.get('totalCount')}).")
-            rat = electrical.get("ratlines") if isinstance(electrical.get("ratlines"), dict) else {}
-            rat_zero = bool(rat.get("zero")) or (
-                rat.get("calculation") == "active" and rat.get("count") == 0 and rat.get("hasMore") is False
-            )
-            drc_info["ratlines"] = {
-                "calculation": rat.get("calculation"),
-                "count": rat.get("count"),
-                "hasMore": rat.get("hasMore"),
-                "zero": rat_zero,
-            }
-            if not rat_zero:
-                if checks_spec.get("requireZeroRatlines", True):
-                    col.error("RATLINES_NOT_ZERO", f"Unrouted ratlines are not proven zero: {drc_info['ratlines']}")
-                else:
-                    col.warn("RATLINES_NOT_ZERO", f"Unrouted ratlines are not proven zero: {drc_info['ratlines']}")
+    require_drc = for_release or checks_spec.get("requireDrcPass") is not False
+    require_ratlines = for_release or checks_spec.get("requireZeroRatlines") is not False
+    if not electrical and (require_drc or require_ratlines):
+        col.error("MISSING_ELECTRICAL_CHECKS", "Export has no PCB DRC/ratline evidence.")
+    drc_info: dict[str, Any] = {"required": require_drc, "passed": None}
+    if require_drc:
+        drc = electrical.get("drc") if isinstance(electrical.get("drc"), dict) else {}
+        drc_ok = (electrical.get("drcPassed") is True and drc.get("state") == "passed"
+                  and all(type(drc.get(k)) is int and drc[k] == 0 for k in ("failedItems", "totalCount"))
+                  and drc.get("violations") == [])
+        drc_info.update(passed=drc_ok, state=drc.get("state"), failedItems=drc.get("failedItems"),
+                        totalCount=drc.get("totalCount"), ruleConfiguration=export.get("ruleConfiguration"))
+        if not drc_ok:
+            col.error("DRC_FAILED", f"Missing or inconsistent clean DRC evidence: {drc_info}")
     else:
         drc_info["skipped"] = "requireDrcPass=false"
-        col.warn("DRC_CHECK_DISABLED", "Spec disables the DRC gate; release relies on out-of-band checks.")
+        col.warn("DRC_CHECK_DISABLED", "DRC skipped for diagnostic verification; packaging requires a clean DRC.")
+    rat = electrical.get("ratlines") if isinstance(electrical.get("ratlines"), dict) else {}
+    rat_zero = (rat.get("zero") is True and rat.get("calculation") == "active"
+                and type(rat.get("count")) is int and rat["count"] == 0
+                and rat.get("hasMore") is False and rat.get("sample") == [])
+    drc_info["ratlines"] = {"required": require_ratlines, "zero": rat_zero,
+                            "calculation": rat.get("calculation"), "count": rat.get("count"),
+                            "hasMore": rat.get("hasMore")}
+    if not require_ratlines:
+        drc_info['ratlines']['skipped'] = 'requireZeroRatlines=false'
+        col.warn('RATLINE_CHECK_DISABLED', 'Zero ratlines not required for this diagnostic; packaging requires proof.')
+    if not rat_zero:
+        (col.error if require_ratlines else col.warn)(
+            "RATLINES_NOT_ZERO", f"Unrouted ratlines are not proven zero: {drc_info['ratlines']}")
 
     # ---- Components and BOM ----
     components = normalize_export_components(export)
@@ -821,9 +847,8 @@ def verify_manufacturing(
         if native_rows is None:
             native_bom_info["parity"] = "unparsed"
             for note in notes:
-                col.warn("NATIVE_BOM_UNPARSED", note)
+                incomplete('NATIVE_BOM_UNPARSED', note)
         else:
-            native_info: dict[str, Any] = {}
             mismatches: list[str] = []
             rows_by_ref: dict[str, str] = {}
             for row in native_rows:
@@ -862,7 +887,7 @@ def verify_manufacturing(
         except DFMError as exc:
             col.error("CPL_PARSE_FAILED", str(exc))
         for issue in cpl_parse_issues:
-            col.warn("CPL_ROW_SKIPPED", issue)
+            incomplete('CPL_ROW_SKIPPED', issue)
 
     gerber_bytes = _native_payload(export, "gerber", col)
     gerber_info: dict[str, Any] = {"present": gerber_bytes is not None}
@@ -876,8 +901,22 @@ def verify_manufacturing(
             col.error("GERBER_PARSE_FAILED", str(exc))
             gerber_info = {"present": True, "error": str(exc)}
     if gerber_info.get("present") and "error" not in gerber_info:
+        # Keep raw findings and record every allowed exception in the release report.
+        optional = {
+            'requireSolderMask': {'GERBER_MISSING_TOP_SOLDER_MASK', 'GERBER_MISSING_BOTTOM_SOLDER_MASK'},
+            'requireSilkscreen': {'GERBER_MISSING_TOP_SILKSCREEN', 'GERBER_MISSING_BOTTOM_SILKSCREEN'},
+        }
+        if not for_release or (not checks_spec['requireDrill'] and _drill_waiver_supported(export)):
+            optional['requireDrill'] = {'GERBER_MISSING_DRILL'}
+        if not for_release:
+            optional['requireOutline'] = {'GERBER_MISSING_BOARD_OUTLINE'}
+            optional['requireTopBottomCopper'] = {'GERBER_MISSING_TOP_COPPER', 'GERBER_MISSING_BOTTOM_COPPER'}
+        waived = {code: key for key, codes in optional.items() if not checks_spec[key] for code in codes}
         for err in gerber_info.get("errors") or []:
             if isinstance(err, dict):
+                if err.get('code') in waived:
+                    col.warn('GERBER_REQUIREMENT_WAIVED', f"{err['code']}: {waived[err['code']]}=false")
+                    continue
                 col.error(str(err.get("code") or "GERBER_CHECK"), str(err.get("message") or err))
             else:
                 col.error("GERBER_CHECK", str(err))
@@ -906,9 +945,12 @@ def verify_manufacturing(
                     if isinstance(l, dict)
                 ],
             }
-            if not checks_spec.get("requireTopBottomCopper", True):
-                pass
-            if len(copper_layers) >= 2:
+            layer_ids = [l.get('layerId') for l in copper_layers]
+            if (not layer_ids or any(type(n) is not int for n in layer_ids)
+                    or len(set(layer_ids)) != len(layer_ids)
+                    or ((for_release or checks_spec['requireTopBottomCopper']) and not {1, 2} <= set(layer_ids))):
+                incomplete('STACKUP_UNAVAILABLE', 'Missing or inconsistent stackup copper layers.')
+            else:
                 expected_inner = max(0, len(copper_layers) - 2)
                 actual_inner = len((gerber_info.get("categories") or {}).get("inner_copper") or [])
                 gerber_info["innerCopperExpected"] = expected_inner
@@ -916,13 +958,13 @@ def verify_manufacturing(
                 if actual_inner < expected_inner:
                     col.error("GERBER_MISSING_INNER_LAYERS", f"Stackup has {len(copper_layers)} copper layers, expected {expected_inner} inner copper Gerber files, found {actual_inner}.")
                 elif actual_inner > expected_inner:
-                    col.warn("GERBER_EXTRA_INNER_LAYERS", f"Found {actual_inner} inner copper files but stackup implies {expected_inner}.")
+                    incomplete('GERBER_EXTRA_INNER_LAYERS', f'Found {actual_inner} inner copper files but stackup implies {expected_inner}.')
         else:
-            col.warn("STACKUP_UNAVAILABLE", "Export has no stackup; inner copper layer coverage was not checked.")
+            incomplete('STACKUP_UNAVAILABLE', 'Export has no stackup; inner copper layer coverage was not checked.')
         # Extents outside outline
         outline_bbox = gerber_info.get("outlineBBoxMm")
         if outline_bbox:
-            margin = float(checks_spec.get("gerberMaxCoordinateMarginMm") or 2.0)
+            margin = checks_spec['gerberMaxCoordinateMarginMm']
             for item in gerber_info.get("files") or []:
                 ext = item.get("extents")
                 cat = item.get("category")
@@ -961,12 +1003,12 @@ def verify_manufacturing(
     included_extra = set(spec["cpl"]["includeRefs"])
     for ref, reason in excluded.items():
         if ref not in bom_by_ref:
-            col.warn("CPL_EXCLUDE_UNKNOWN_REF", f"CPL exclude list references {ref}, which is not in the BOM.")
+            incomplete("CPL_EXCLUDE_UNKNOWN_REF", f"CPL exclude list references {ref}, which is not in the BOM.")
         if not reason:
-            col.warn("CPL_EXCLUSION_WITHOUT_REASON", f"{ref} is excluded from CPL without a documented reason.")
+            incomplete('CPL_EXCLUSION_WITHOUT_REASON', f'{ref} is excluded from CPL without a documented reason.')
     for ref in sorted(included_extra):
         if ref not in bom_by_ref:
-            col.warn("CPL_INCLUDE_UNKNOWN_REF", f"CPL include list references {ref}, which is not in the BOM.")
+            incomplete("CPL_INCLUDE_UNKNOWN_REF", f"CPL include list references {ref}, which is not in the BOM.")
     smt_refs = {c["ref"] for c in bom_comps if c["mountType"] == "SMT"}
     tht_refs = {c["ref"] for c in bom_comps if c["mountType"] in ("THT", "MIXED")}
     unknown_refs = {c["ref"] for c in bom_comps if c["mountType"] not in ("SMT", "THT", "MIXED")}
@@ -984,16 +1026,16 @@ def verify_manufacturing(
             col.warn("CPL_THT_PRESENT", f"CPL contains through-hole/mixed designator(s): {', '.join(tht_in_cpl)}. Confirm the assembler accepts them in the placement file.", refs=tht_in_cpl)
         else:
             col.error("CPL_THT_NOT_ALLOWED", f"CPL contains through-hole/mixed designator(s) but allowThtInCpl=false: {', '.join(tht_in_cpl)}", refs=tht_in_cpl)
-    extra_in_cpl = sorted(actual_cpl_refs - expected_cpl_refs - set(tht_in_cpl) - set(extra_not_bom), key=natural_key)
-    if extra_in_cpl:
-        col.warn("CPL_EXTRA_REFS", f"CPL contains non-SMT designator(s) beyond the expected scope: {', '.join(extra_in_cpl)}", refs=extra_in_cpl)
+    excluded_present = sorted(actual_cpl_refs.intersection(excluded), key=natural_key)
+    if excluded_present:
+        incomplete('CPL_EXCLUDED_PRESENT', f"CPL still contains excluded placements: {', '.join(excluded_present)}", refs=excluded_present)
 
     # Coordinates / layers / rotation / duplicates / bounds
-    tol = float(checks_spec.get("coordinateToleranceMm") or 0.02)
-    rot_tol = float(checks_spec.get("rotationToleranceDeg") or 0.5)
-    collision_tol = max(0.001, float(checks_spec.get("duplicateCenterToleranceMm") or 0.05))
+    tol = checks_spec['coordinateToleranceMm']
+    rot_tol = checks_spec['rotationToleranceDeg']
+    collision_tol = checks_spec['duplicateCenterToleranceMm']
     outline_bbox = gerber_info.get("outlineBBoxMm") if isinstance(gerber_info, dict) else None
-    margin = float(checks_spec.get("placementMarginMm") or 2.0)
+    margin = checks_spec['placementMarginMm']
     rotation_mismatches: list[dict[str, Any]] = []
     coordinate_mismatches: list[dict[str, Any]] = []
     for ref in sorted(actual_cpl_refs, key=natural_key):
@@ -1001,7 +1043,10 @@ def verify_manufacturing(
         comp = bom_by_ref.get(ref)
         if not comp:
             continue
-        if comp["layer"] in ("top", "bottom") and row["layer"] != comp["layer"]:
+        if row.get('lcsc') and row['lcsc'] != comp['supplierId']:
+            col.error('CPL_LCSC_MISMATCH', f'{ref}: CPL supplier part differs from the BOM.', ref=ref)
+        if (row['layer'] != comp['layer'] or (comp['layerId'] is not None and
+                (type(comp['layerId']) is not int or comp['layerId'] != {'top': 1, 'bottom': 2}.get(comp['layer'])))):
             col.error("CPL_LAYER_MISMATCH", f"{ref}: CPL layer {row['layer']} != PCB snapshot layer {comp['layer']}.", ref=ref)
         if comp["xMm"] is None or comp["yMm"] is None:
             col.error("CPL_SNAPSHOT_NO_COORDS", f"{ref}: PCB snapshot has no coordinates.", ref=ref)
@@ -1013,7 +1058,9 @@ def verify_manufacturing(
                     f"{ref}: CPL ({row['x']:.4f}, {row['y']:.4f}) mm differs from PCB snapshot ({comp['xMm']:.4f}, {comp['yMm']:.4f}) mm by more than {tol} mm.",
                     ref=ref,
                 )
-            if _angle_delta(row["rotation"], comp["rotation"]) > rot_tol + 1e-9:
+            if comp['rotation'] is None:
+                col.error('CPL_SNAPSHOT_NO_ROTATION', f'{ref}: PCB snapshot has no valid rotation.', ref=ref)
+            elif _angle_delta(row["rotation"], comp["rotation"]) > rot_tol + 1e-9:
                 rotation_mismatches.append({"ref": ref, "cpl": row["rotation"], "snapshot": comp["rotation"]})
                 msg = f"{ref}: CPL rotation {row['rotation']:.3f}° differs from PCB snapshot {comp['rotation']:.3f}° beyond {rot_tol}° (footprint convention check)."
                 if checks_spec.get("rotationStrict"):
@@ -1072,27 +1119,16 @@ def verify_manufacturing(
 
     # Paste layers must exist for each SMT side present in CPL.
     cats = (gerber_info.get("categories") or {}) if isinstance(gerber_info, dict) else {}
-    if checks_spec.get("requirePasteForSmt", True) and "error" not in gerber_info:
-        if cpl_info["cplTopCount"] > 0 and not cats.get("top_paste"):
-            col.error("GERBER_MISSING_TOP_PASTE", "CPL has top-side placements but Gerber has no top paste-mask layer.")
-        if cpl_info["cplBottomCount"] > 0 and not cats.get("bottom_paste"):
-            col.error("GERBER_MISSING_BOTTOM_PASTE", "CPL has bottom-side placements but Gerber has no bottom paste-mask layer.")
-    def _drop_error_codes(codes: set[str]) -> None:
-        col.errors = [e for e in col.errors if e.get("code") not in codes]
-
-    if not checks_spec.get("requireSolderMask", True):
-        for cat, tag in (("top_mask", "GERBER_MISSING_TOP_SOLDER_MASK"), ("bottom_mask", "GERBER_MISSING_BOTTOM_SOLDER_MASK")):
-            if cat not in cats and "error" not in gerber_info:
-                _drop_error_codes({tag})
-                col.warn("SOLDER_MASK_CHECK_DISABLED", f"{cat} is absent and requireSolderMask=false.")
-    if not checks_spec.get("requireSilkscreen", True):
-        _drop_error_codes({"GERBER_MISSING_TOP_SILKSCREEN", "GERBER_MISSING_BOTTOM_SILKSCREEN"})
-    if not checks_spec.get("requireDrill", True):
-        _drop_error_codes({"GERBER_MISSING_DRILL", "DRILL_NO_HITS"})
-    if not checks_spec.get("requireOutline", True):
-        _drop_error_codes({"GERBER_MISSING_BOARD_OUTLINE"})
-    if not checks_spec.get("requireTopBottomCopper", True):
-        _drop_error_codes({"GERBER_MISSING_TOP_COPPER", "GERBER_MISSING_BOTTOM_COPPER"})
+    if gerber_info.get('present') and 'error' not in gerber_info:
+        paste_sides = {row['layer'] for row in cpl_rows
+                       if bom_by_ref.get(row['designator'], {}).get('mountType') != 'THT'}
+        for side in sorted(paste_sides):
+            if not cats.get(f'{side}_paste'):
+                code = f'GERBER_MISSING_{side.upper()}_PASTE'
+                if checks_spec['requirePasteForSmt']:
+                    col.error(code, f'CPL has {side}-side placements but Gerber has no {side} paste-mask layer.')
+                else:
+                    col.warn('GERBER_REQUIREMENT_WAIVED', f'{code}: requirePasteForSmt=false')
 
     # ---- Canonical placement artifacts ----
     canonical_cpl = extended_cpl = ""
@@ -1103,18 +1139,23 @@ def verify_manufacturing(
 
     # ---- Approved substitution plan parity ----
     plan_info: dict[str, Any] = {"checked": False, "passed": None}
+    expected_plan = spec.get('approvedPlanId')
+    if expected_plan is not None and (not isinstance(approved_plan, dict) or not expected_plan
+                                      or approved_plan.get('planId') != expected_plan):
+        col.error('APPROVED_PLAN_REQUIRED', 'Supply the approved plan matching spec.approvedPlanId.')
+        plan_info['passed'] = False
     if approved_plan is not None:
         plan_info["checked"] = True
         try:
             verify_plan_integrity(approved_plan, require_approval=True)
             for key in ("projectUuid", "boardUuid", "pcbUuid"):
                 plan_value = str((approved_plan.get("identity") or {}).get(key) or "")
-                if plan_value and identity_actual.get(key) != plan_value:
+                if identity_actual.get(key) != plan_value:
                     col.error("APPROVED_PLAN_IDENTITY_MISMATCH", f"Approved plan {key} {plan_value} does not match export {identity_actual.get(key)}.")
             if int(approved_plan.get("buildQuantity") or 0) != build_qty:
                 col.error("APPROVED_PLAN_BUILD_QTY_MISMATCH", f"Release buildQuantity {build_qty} differs from approved plan buildQuantity {approved_plan.get('buildQuantity')}.")
             plan_rev = str(approved_plan.get("revision") or "")
-            if plan_rev and spec["revision"] and plan_rev != spec["revision"]:
+            if plan_rev != spec["revision"]:
                 col.error("APPROVED_PLAN_REVISION_MISMATCH", f"Release revision '{spec['revision']}' differs from approved plan revision '{plan_rev}'.")
             target = approved_plan.get("targetSignature") if isinstance(approved_plan.get("targetSignature"), dict) else {}
             current_sig = {
@@ -1220,6 +1261,10 @@ def verify_manufacturing(
     result = {
         "schemaVersion": 1,
         "kind": "bom-dfm-verification",
+        'forRelease': for_release,
+        'artifactsSha256': sha256_json(artifacts),
+        "exportSha256": sha256_json(export),
+        "approvedPlanSha256": sha256_json(approved_plan) if approved_plan is not None else None,
         "verifiedAt": now_iso(),
         "generator": "easyeda-pro-bom-dfm",
         "verdict": verdict,
@@ -1238,7 +1283,7 @@ def verify_manufacturing(
             "cplExpected": cpl_info.get("expectedCplCount"),
             "gerberFiles": gerber_info.get("fileCount"),
             "drcPassed": drc_info.get("passed"),
-            "ratlinesZero": (drc_info.get("ratlines") or {}).get("zero"),
+            "ratlinesZero": rat_zero if require_ratlines else None,
             "stockStatus": stock_info["status"],
             "approvedPlanChecked": plan_info["checked"],
             "approvedPlanPassed": plan_info.get("passed"),
@@ -1348,7 +1393,8 @@ th {{ color:var(--muted); background:rgba(127,127,127,.08); font-size:12px; }} t
 .panel {{ background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 14px; }} code {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }}
 .scroll {{ overflow-x:auto; }} footer {{ color:var(--muted); margin-top:22px; font-size:12px; }}
 </style></head><body>
-<h1>Manufacturing Verification Report</h1>
+<h1>Manufacturing Verification Report · {'Release' if v.get('forRelease') else 'Diagnostic only'}</h1>
+<div class="sub">Project / Board / PCB: {esc(' / '.join(str(v['identity']['actual'].get(k) or '—') for k in ('projectUuid', 'boardUuid', 'pcbUuid')))}</div>
 <div class="sub">Revision <b>{esc(str(s.get('revision') or '—'))}</b> · build qty <b>{esc(str(s.get('buildQuantity')))}</b> · verified {esc(str(v.get('verifiedAt')))}</div>
 <div class="verdict {cls}">{esc(verdict)}</div>
 <div class="grid">

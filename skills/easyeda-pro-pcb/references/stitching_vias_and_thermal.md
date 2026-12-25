@@ -83,10 +83,10 @@
 ## 4. 验收与自动审计
 
 `audit_routing_quality.py` 会输出：
-- `gndStitchingViasCount` 与 `gndViasByNet`：真正的多层纯地平面缝合孔数量与各网络全部地过孔总数；
+- `gndStitchingViasCount` 与 `gndViasByNet`：按名义铜区包围盒估计的多层纯缝合孔候选数与各地网络全部过孔数。需查实际重铺结果、孔跨层范围及热连接；
 - `gndStitchingNearestNeighborMm`：各网络缝合孔的最近邻间距（最小/中位/最大），用于检查是否仍过疏或局部过密；
 - `signalViaReturnSummary`：每个非地信号过孔到最近地过孔的距离分布（`≤0.8/1.5/2.5 mm` 覆盖、中位数/最大值），重点复核重要信号换层；
-- 可选 `--spec` 中的 `stitchingZones`：按热源/关键区配置 `{name, net, center:[x,y], radiusMm, minViaCount}` 或 `{minX,minY,maxX,maxY,minViaCount}`，审计返回每个热点区域的地孔数并计入门禁。
+- 可选 `--spec` 中的 `stitchingZones`：每区指定实际存在且属于 `gndNets` 的 `net` 和正整数 `minViaCount`，再选圆形 `center:[x,y]` 与正 `radiusMm`，或矩形 `minX,minY,maxX,maxY`（mm）。门禁按区内指定网络的全部过孔 `matchedAllNetVias` 计数，含散热、回流和扇出孔；`matchedPureStitchingVias` 单列纯缝合候选。数量达标仍须人工验证用途及回流路径。
 
 人工复核清单：
 - [ ] 列出每类主要地网络（模拟地/数字地/保护地等）的缝合孔数量、最近邻间距和最大空白区；是否已在关键信号换层/连接器/热源处局部加密，而不是只在外围撒稀疏一圈？

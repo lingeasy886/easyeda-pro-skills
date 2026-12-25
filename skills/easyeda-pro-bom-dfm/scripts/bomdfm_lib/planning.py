@@ -17,8 +17,10 @@ from .common import (
     canonical_json,
     load_json,
     natural_key,
+    export_identity,
     normalize_export_components,
     now_iso,
+    valid_timestamp,
     sha256_json,
     sort_refs,
     unwrap_export,
@@ -81,19 +83,48 @@ DEFAULT_CHECKS: dict[str, Any] = {
 }
 
 
+def _selectors(item: dict[str, Any], key: str) -> list[str]:
+    if key not in item:
+        return []
+    values = item[key]
+    if isinstance(values, str):
+        values = [values]
+    if (not isinstance(values, list) or any(not isinstance(v, str) or not v.strip() for v in values)
+            or (key == 'lcsc' and not isinstance(item[key], str))):
+        raise DFMError(f'Invalid {key} selector; expected nonempty strings.')
+    if key in ('lcsc', 'lcscs') and not all(is_valid_lcsc_code(v) for v in values):
+        raise DFMError(f'Invalid {key} selector; expected LCSC C-codes.')
+    return [v.strip() for v in values]
+
+
 def normalize_spec(raw: dict[str, Any] | None) -> dict[str, Any]:
-    spec = copy.deepcopy(raw or {})
+    spec = copy.deepcopy(raw) if raw is not None else {}
     if not isinstance(spec, dict):
         raise DFMError("Specification must be a JSON object.")
     spec["schemaVersion"] = int(spec.get("schemaVersion") or 1)
-    spec["revision"] = str(spec.get("revision") or "").strip()
-    try:
-        build_qty = int(spec.get("buildQuantity", 1))
-    except (TypeError, ValueError):
+    if not isinstance(spec.get('revision', ''), str):
+        raise DFMError('revision must be a string.')
+    spec['revision'] = spec.get('revision', '').strip()
+    quantity = spec.get("buildQuantity", 1)
+    if type(quantity) is not int and not (isinstance(quantity, str) and quantity.strip().isdecimal()):
         raise DFMError("buildQuantity must be a positive integer.")
+    build_qty = int(quantity)
     if build_qty < 1:
         raise DFMError("buildQuantity must be >= 1.")
     spec["buildQuantity"] = build_qty
+    for key in ('identity', 'stock', 'cpl', 'costModel'):
+        if key in spec and not isinstance(spec[key], dict):
+            raise DFMError(f'{key} must be an object.')
+    for key in ('locks', 'requirements', 'protectedCategories'):
+        if key in spec and not isinstance(spec[key], list):
+            raise DFMError(f'{key} must be an array.')
+    for key in ('allowExtendedSubstitutes', 'allowProtectedSubstitutes', 'requireJlcDevice', 'requireTargetFootprint'):
+        if key in spec and type(spec[key]) is not bool:
+            raise DFMError(f'{key} must be boolean.')
+    if type(spec.get('stock', {}).get('required', False)) is not bool:
+        raise DFMError('stock.required must be boolean.')
+    if 'approvedPlanId' in spec and (not isinstance(spec['approvedPlanId'], str) or not spec['approvedPlanId'].strip()):
+        raise DFMError('approvedPlanId must be a nonempty string.')
 
     cost_model = normalize_cost_model(spec.get("costModel") if isinstance(spec.get("costModel"), dict) else {})
     if spec.get("currency"):
@@ -101,33 +132,39 @@ def normalize_spec(raw: dict[str, Any] | None) -> dict[str, Any]:
     spec["costModel"] = cost_model
 
     checks = dict(DEFAULT_CHECKS)
-    if isinstance(spec.get("checks"), dict):
-        checks.update(spec["checks"])
+    if 'checks' in spec and not isinstance(spec['checks'], dict):
+        raise DFMError('checks must be an object.')
+    unknown = set(spec.get('checks', {})) - DEFAULT_CHECKS.keys()
+    if unknown:
+        raise DFMError(f'Unknown checks: {sorted(unknown)}')
+    checks.update(spec.get('checks', {}))
+    for key, default in DEFAULT_CHECKS.items():
+        value = checks[key]
+        if isinstance(default, bool):
+            if type(value) is not bool:
+                raise DFMError(f'checks.{key} must be boolean.')
+        elif type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+            raise DFMError(f'checks.{key} must be a finite non-negative number.')
     spec["checks"] = checks
 
     identity = spec.get("identity") if isinstance(spec.get("identity"), dict) else {}
-    spec["identity"] = {
-        key: str(identity.get(key) or "").strip()
-        for key in ("projectUuid", "boardUuid", "pcbUuid")
-        if identity.get(key)
-    }
+    for key, value in identity.items():
+        if key not in ('projectUuid', 'boardUuid', 'pcbUuid') or not isinstance(value, str) or not value.strip():
+            raise DFMError(f'Unknown or empty identity field: {key}')
+    spec['identity'] = {key: value.strip() for key, value in identity.items()}
 
     locks: list[dict[str, Any]] = []
     locked_refs: set[str] = set()
     locked_lcsc: set[str] = set()
     for item in spec.get("locks") or []:
         if not isinstance(item, dict):
-            continue
-        refs = item.get("refs") or []
-        if isinstance(refs, str):
-            refs = [refs]
-        refs = [str(r).strip() for r in refs if str(r).strip()]
-        lcscs = item.get("lcscs") or []
-        if isinstance(lcscs, str):
-            lcscs = [lcscs]
-        if item.get("lcsc"):
-            lcscs = list(lcscs) + [item["lcsc"]]
-        lcscs = [normalize_code(c) for c in lcscs if normalize_code(c)]
+            raise DFMError('Each lock must specify refs, lcsc or lcscs.')
+        if set(item) - {'refs', 'lcsc', 'lcscs', 'reason'}:
+            raise DFMError('Unknown lock field; use refs, lcsc, lcscs or reason.')
+        refs = _selectors(item, 'refs')
+        lcscs = [normalize_code(c) for c in _selectors(item, 'lcscs') + _selectors(item, 'lcsc')]
+        if not refs and not lcscs:
+            raise DFMError('Empty lock: specify refs, lcsc or lcscs.')
         locks.append({"refs": refs, "lcscs": lcscs, "reason": str(item.get("reason") or "").strip()})
         locked_refs.update(refs)
         locked_lcsc.update(lcscs)
@@ -139,7 +176,7 @@ def normalize_spec(raw: dict[str, Any] | None) -> dict[str, Any]:
     seen_ids: set[str] = set()
     for index, raw_rule in enumerate(spec.get("requirements") or []):
         if not isinstance(raw_rule, dict):
-            continue
+            raise DFMError('Each requirement must be an object.')
         rule = copy.deepcopy(raw_rule)
         rule_id = str(rule.get("id") or f"RULE_{index + 1:02d}")
         if rule_id in seen_ids:
@@ -147,6 +184,25 @@ def normalize_spec(raw: dict[str, Any] | None) -> dict[str, Any]:
         seen_ids.add(rule_id)
         if not isinstance(rule.get("match"), dict) or not rule["match"]:
             raise DFMError(f"Requirement {rule_id} needs a non-empty match object.")
+        unknown = set(rule['match']) - {'refs', 'lcsc', 'lcscs', 'refPrefix', 'value', 'footprint'}
+        if unknown:
+            raise DFMError(f'Unknown match fields in {rule_id}: {sorted(unknown)}')
+        for key in ('refs', 'refPrefix', 'lcsc', 'lcscs'):
+            if key in rule['match']:
+                values = _selectors(rule['match'], key)
+                if not values:
+                    raise DFMError(f'Empty {key} selector in {rule_id}.')
+                rule['match'][key] = values[0] if key == 'lcsc' else values
+        for key in ('value', 'footprint'):
+            if key in rule['match']:
+                value = rule['match'][key]
+                if key == 'value' and type(value) in (float, int) and math.isfinite(value):
+                    continue
+                if not isinstance(value, str) or not value.strip():
+                    raise DFMError(f'Invalid {key} selector in {rule_id}.')
+        for key in ('locked', 'allowProtected', 'allowValueChange', 'allowFootprintChange'):
+            if key in rule and type(rule[key]) is not bool:
+                raise DFMError(f'{rule_id}.{key} must be boolean.')
         rule["id"] = rule_id
         rule.setdefault("constraints", {})
         if not isinstance(rule["constraints"], dict):
@@ -155,22 +211,27 @@ def normalize_spec(raw: dict[str, Any] | None) -> dict[str, Any]:
     spec["requirements"] = requirements
 
     cpl_raw = spec.get("cpl") if isinstance(spec.get("cpl"), dict) else {}
+    if set(cpl_raw) - {'excludeRefs', 'includeRefs'}:
+        raise DFMError('Unknown cpl field; use excludeRefs or includeRefs.')
     excludes: dict[str, str] = {}
-    for item in cpl_raw.get("excludeRefs") or []:
-        if isinstance(item, str):
-            excludes[item.strip()] = ""
-        elif isinstance(item, dict) and item.get("ref"):
-            excludes[str(item["ref"]).strip()] = str(item.get("reason") or "").strip()
-    includes: list[str] = []
-    for item in cpl_raw.get("includeRefs") or []:
-        if isinstance(item, str) and item.strip():
-            includes.append(item.strip())
-        elif isinstance(item, dict) and item.get("ref"):
-            includes.append(str(item["ref"]).strip())
-    spec["cpl"] = {
-        "excludeRefs": {k: v for k, v in excludes.items() if k},
-        "includeRefs": sorted(set(includes)),
-    }
+    includes: set[str] = set()
+    for key in ('excludeRefs', 'includeRefs'):
+        items = cpl_raw.get(key, [])
+        if not isinstance(items, list):
+            raise DFMError(f'cpl.{key} must be an array.')
+        for item in items:
+            ref = item.get('ref') if isinstance(item, dict) else item
+            reason = item.get('reason', '') if isinstance(item, dict) else ''
+            if not isinstance(ref, str) or not ref.strip() or not isinstance(reason, str):
+                raise DFMError(f'Invalid ref or reason in cpl.{key}.')
+            ref = ref.strip()
+            if ref in excludes or ref in includes:
+                raise DFMError(f'Duplicate or contradictory CPL selection: {ref}')
+            if key == 'excludeRefs':
+                excludes[ref] = reason.strip()
+            else:
+                includes.add(ref)
+    spec['cpl'] = {'excludeRefs': excludes, 'includeRefs': sorted(includes)}
 
     protected = spec.get("protectedCategories")
     if protected is None:
@@ -566,10 +627,8 @@ def _rule_matches(rule: dict[str, Any], comp: dict[str, Any]) -> bool:
 
 
 def _find_rule(comp: dict[str, Any], requirements: list[dict[str, Any]]) -> dict[str, Any] | None:
-    for rule in requirements:
-        if _rule_matches(rule, comp):
-            return rule
-    return None
+    matches = [r for r in requirements if _rule_matches(r, comp)]
+    return next((r for r in matches if r.get('locked')), matches[0] if matches else None)
 
 
 def _baseline_package(comp: dict[str, Any], attrs: dict[str, Any]) -> str:
@@ -593,13 +652,7 @@ def build_groups(
     lcsc_cache = lcsc_cache if lcsc_cache is not None else {}
 
     for comp in bom_comps:
-        if not comp["ref"]:
-            raise DFMError("PCB component with an empty designator cannot be planned.")
         code = comp["supplierId"]
-        if not is_valid_lcsc_code(code):
-            raise DFMError(
-                f"Component {comp['ref']} has no valid LCSC C-code (supplier={comp['supplier'] or 'unknown'}, supplierId={code or 'empty'})."
-            )
         rule = _find_rule(comp, spec["requirements"])
         locked = code in locked_lcscs or comp["ref"] in locked_refs or bool(rule and rule.get("locked"))
         key = (
@@ -669,7 +722,12 @@ def build_groups(
             for param in meta.get("paramList") or []:
                 if param.get("isMain") and param.get("name"):
                     constraints[normalize_key(param["name"])] = {"eq": param["value"]}
-        sides = sorted({c["layer"] for c in comps if c["layer"] in ("top", "bottom")})
+        for comp in comps:
+            side_id = {'top': 1, 'bottom': 2}.get(comp['layer'])
+            if side_id is None or (comp['layerId'] is not None and
+                    (type(comp['layerId']) is not int or comp['layerId'] != side_id)):
+                raise DFMError(f"Missing or inconsistent placement side for {comp['ref']}.")
+        sides = sorted({c['layer'] for c in comps})
         groups.append(
             {
                 "id": f"G{index:02d}",
@@ -1268,17 +1326,15 @@ def _explain_why(group: dict[str, Any], to_option: dict[str, Any], baseline_meta
     return "; ".join(parts)
 
 
-def build_plan(
-    raw_or_value: dict[str, Any],
-    raw_spec: dict[str, Any] | None,
-    *,
-    candidates_path: str | Path | None = None,
-    cache_dir: str | Path | None = None,
-    offline: bool = False,
-    fetcher: Callable[[str, float], dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    export = unwrap_export(raw_or_value)
-    spec = normalize_spec(raw_spec)
+def _planning_inputs(export: dict[str, Any], spec: dict[str, Any]) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Validate the baseline before generating queries or looking up prices."""
+    identity, missing_links, conflicts = export_identity(export)
+    missing = [key for key, value in identity.items() if not value.strip()] + missing_links
+    if missing or conflicts:
+        raise DFMError(f'Missing or inconsistent planning identity: {", ".join(missing + conflicts)}.')
+    for key, expected in spec['identity'].items():
+        if expected and expected != identity[key]:
+            raise DFMError(f"Export {key} does not match the planning spec.")
     comps = normalize_export_components(export)
     refs_seen: dict[str, int] = {}
     for comp in comps:
@@ -1291,6 +1347,33 @@ def build_plan(
     if not bom_comps:
         raise DFMError("No components with addIntoBom=true were found in the manufacturing export.")
     bom_comps.sort(key=lambda c: natural_key(c["ref"]))
+    signatures = {}
+    for comp in bom_comps:
+        ref, code = comp['ref'], comp['supplierId']
+        if not ref:
+            raise DFMError('PCB component with an empty designator cannot be planned.')
+        if not is_valid_lcsc_code(code):
+            raise DFMError(f'Component {ref} has no valid LCSC C-code.')
+        if not comp['footprint']:
+            raise DFMError(f'{ref}: footprint is empty.')
+        signature = (normalize_text(comp['footprint']), normalize_text(comp['name']))
+        if signatures.setdefault(code, signature) != signature:
+            raise DFMError(f'LCSC {code} has conflicting footprint/comment values at {ref}.')
+    return identity, bom_comps
+
+
+def build_plan(
+    raw_or_value: dict[str, Any],
+    raw_spec: dict[str, Any] | None,
+    *,
+    candidates_path: str | Path | None = None,
+    cache_dir: str | Path | None = None,
+    offline: bool = False,
+    fetcher: Callable[[str, float], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    export = unwrap_export(raw_or_value)
+    spec = normalize_spec(raw_spec)
+    identity, bom_comps = _planning_inputs(export, spec)
 
     cost_model = spec["costModel"]
     build_qty = spec["buildQuantity"]
@@ -1463,14 +1546,6 @@ def build_plan(
     if candidate_stats["invalidRecords"]:
         warnings.append(f"{candidate_stats['invalidRecords']} candidate records were invalid or missing an LCSC C-code.")
 
-    core = {
-        "schemaVersion": 1,
-        "revision": spec["revision"],
-        "buildQuantity": build_qty,
-        "baselineSignature": baseline_signature,
-        "targetSignature": target_signature,
-    }
-    plan_id = sha256_json(core)
     status = "PROPOSED_AWAITING_APPROVAL" if changes else "NO_CHANGE_RECOMMENDED"
 
     def _summary(ev: dict[str, Any]) -> dict[str, Any]:
@@ -1550,7 +1625,6 @@ def build_plan(
     plan = {
         "schemaVersion": 1,
         "kind": "bom-dfm-substitution-plan",
-        "planId": plan_id,
         "generatedAt": now_iso(),
         "generator": "easyeda-pro-bom-dfm",
         "status": status,
@@ -1560,11 +1634,7 @@ def build_plan(
         "buildQuantity": build_qty,
         "currency": cost_model.get("currency") or "",
         "spec": public_spec(spec),
-        "identity": {
-            "projectUuid": export.get("project", {}).get("uuid") or "",
-            "boardUuid": export.get("board", {}).get("uuid") or "",
-            "pcbUuid": export.get("pcb", {}).get("uuid") or export.get("pcbUuid") or "",
-        },
+        "identity": identity,
         "candidateStats": candidate_stats,
         "metadataSources": {
             code: {
@@ -1590,19 +1660,22 @@ def build_plan(
         "targetSignature": target_signature,
         "notes": [
             "Every BOM/part change requires explicit human approval before execution.",
-            "planId binds the revision, build quantity and baseline/target part signatures; approval is recorded separately.",
+            "planId binds the design identity, revision, build quantity, part signatures and proposed changes.",
             "LCSC stock references are an instant snapshot and must be re-checked at order time.",
             "Fees and stock rules come from the supplied spec; they are not vendor quotes.",
         ],
     }
+    plan['planId'] = compute_plan_id(plan)
     return plan
 
 
 def compute_plan_id(plan: dict[str, Any]) -> str:
     core = {
-        "schemaVersion": 1,
+        "schemaVersion": plan.get("schemaVersion"),
+        "identity": plan.get("identity"),
+        "changes": plan.get("changes"),
         "revision": plan.get("revision") or "",
-        "buildQuantity": int(plan.get("buildQuantity") or 0),
+        "buildQuantity": plan.get("buildQuantity"),
         "baselineSignature": plan.get("baselineSignature") or {},
         "targetSignature": plan.get("targetSignature") or {},
     }
@@ -1629,6 +1702,13 @@ def approval_digest(plan: dict[str, Any]) -> str:
 def verify_plan_integrity(plan: dict[str, Any], *, require_approval: bool = True) -> None:
     if not isinstance(plan, dict) or plan.get("kind") != "bom-dfm-substitution-plan":
         raise DFMError("Not an easyeda-pro-bom-dfm substitution plan.")
+    identity = plan.get('identity')
+    if (not isinstance(identity, dict) or any(not isinstance(identity.get(k), str) or not identity[k].strip()
+            for k in ('projectUuid', 'boardUuid', 'pcbUuid'))):
+        raise DFMError('Approval requires project, board and PCB identity.')
+    if (not isinstance(plan.get('revision'), str) or not plan['revision'].strip()
+            or type(plan.get('buildQuantity')) is not int or plan['buildQuantity'] < 1):
+        raise DFMError('Approval requires a revision and positive integer build quantity.')
     expected = compute_plan_id(plan)
     if plan.get("planId") != expected:
         raise DFMError("Plan content no longer matches planId (target/baseline signature or metadata was edited).")
@@ -1636,20 +1716,21 @@ def verify_plan_integrity(plan: dict[str, Any], *, require_approval: bool = True
         approval = plan.get("approval")
         if not isinstance(approval, dict) or approval.get("planId") != expected:
             raise DFMError("Approved plan is missing a matching approval record.")
-        if not str(approval.get("approvedBy") or "").strip():
+        if not isinstance(approval.get('approvedBy'), str) or not approval['approvedBy'].strip():
             raise DFMError("Approval record is missing approvedBy.")
-        if approval.get("planDigest") and approval.get("planDigest") != approval_digest(plan):
+        if not valid_timestamp(approval.get('approvedAt')):
+            raise DFMError('Approval requires an ISO approvedAt timestamp with a time zone.')
+        if approval.get("planDigest") != approval_digest(plan):
             raise DFMError("Approved plan changes were edited after approval (planDigest mismatch).")
 
 
 def approve_plan(plan: dict[str, Any], *, approved_by: str, note: str = "", approved_at: str | None = None) -> dict[str, Any]:
-    if not isinstance(plan, dict) or plan.get("kind") != "bom-dfm-substitution-plan":
-        raise DFMError("Not an easyeda-pro-bom-dfm substitution plan.")
-    expected = compute_plan_id(plan)
-    if plan.get("planId") != expected:
-        raise DFMError("Plan content no longer matches planId; regenerate the plan before approving.")
-    if not str(approved_by or "").strip():
+    verify_plan_integrity(plan, require_approval=False)
+    expected = plan['planId']
+    if not isinstance(approved_by, str) or not approved_by.strip():
         raise DFMError("approved-by is required to record explicit approval.")
+    if approved_at is not None and not valid_timestamp(approved_at):
+        raise DFMError('Invalid approval timestamp.')
     out = copy.deepcopy(plan)
     out["approval"] = {
         "planId": expected,
@@ -1671,15 +1752,13 @@ def approve_plan(plan: dict[str, Any], *, approved_by: str, note: str = "", appr
 def generate_queries(raw_or_value: dict[str, Any], raw_spec: dict[str, Any] | None) -> dict[str, Any]:
     export = unwrap_export(raw_or_value)
     spec = normalize_spec(raw_spec)
-    comps = [c for c in normalize_export_components(export) if c["addIntoBom"]]
-    if not comps:
-        raise DFMError("No components with addIntoBom=true were found.")
+    _, comps = _planning_inputs(export, spec)
     locked_lcscs = set(spec.get("_lockedLcscs") or [])
     locked_refs = set(spec.get("_lockedRefs") or [])
     queries: list[dict[str, Any]] = []
     seen: set[str] = set()
     grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
-    for comp in sorted(comps, key=lambda c: natural_key(c["ref"])):
+    for comp in comps:
         rule = _find_rule(comp, spec["requirements"])
         locked = comp["supplierId"] in locked_lcscs or comp["ref"] in locked_refs or bool(rule and rule.get("locked"))
         key = (comp["supplierId"], normalize_text(comp["name"]), normalize_text(comp["footprint"]), rule["id"] if rule else "", locked)
@@ -1863,6 +1942,7 @@ tr:last-child td {{ border-bottom:none; }} small {{ color:var(--muted); }} code 
 footer {{ color:var(--muted); margin-top:24px; font-size:12px; }}
 </style></head><body>
 <h1>Substitution &amp; Feeder-Change Plan</h1>
+<div class="sub">Project / Board / PCB: {esc(' / '.join(str((plan.get('identity') or {}).get(k) or '—') for k in ('projectUuid', 'boardUuid', 'pcbUuid')))}</div>
 <div class="sub">Revision <b>{esc(str(plan.get('revision') or '—'))}</b> · build quantity <b>{esc(str(plan.get('buildQuantity')))}</b> ·
 planId <code>{esc(str(plan.get('planId')))}</code> · generated {esc(str(plan.get('generatedAt')))} · status <b>{esc(status)}</b></div>
 {approval_html}

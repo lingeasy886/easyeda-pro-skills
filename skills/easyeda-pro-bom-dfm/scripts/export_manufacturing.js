@@ -59,9 +59,9 @@ async function filePayload(file) {
 }
 
 function layerNumber(layer) {
-  if (typeof layer === 'number') return layer;
+  if (typeof layer !== 'number' && (typeof layer !== 'string' || !layer.trim())) return null;
   const n = Number(layer);
-  return Number.isFinite(n) ? n : null;
+  return Number.isInteger(n) ? n : null;
 }
 function layerName(layerId) {
   if (layerId === 1) return 'top';
@@ -69,15 +69,14 @@ function layerName(layerId) {
   return layerId == null ? 'unknown' : `layer-${layerId}`;
 }
 function holeSize(pad) {
-  const h = safeSync(() => pad.getState_Hole(), null);
+  const h = pad.getState_Hole();
   if (h == null) return 0;
-  if (typeof h === 'number') return Number.isFinite(h) ? h : 0;
-  if (typeof h === 'string') return Number.parseFloat(h) || 0;
-  if (typeof h === 'object') {
-    const n = h.diameter ?? h.size ?? h.hole ?? h.width ?? h.value ?? 0;
-    return Number(n) || 0;
-  }
-  return 0;
+  // Native units: only the presence of a hole is used for assembly classification.
+  const raw = Array.isArray(h) ? h[1] : typeof h === 'object'
+    ? h.diameter ?? h.size ?? h.hole ?? h.width ?? h.value : h;
+  if ((typeof raw !== 'number' && typeof raw !== 'string') || !String(raw).trim() ||
+      !Number.isFinite(Number(raw)) || Number(raw) < 0) throw new Error('Unknown pad hole format');
+  return Number(raw);
 }
 
 const current = await eda.dmt_SelectControl.getCurrentDocumentInfo();
@@ -95,7 +94,8 @@ for (const c of await eda.pcb_PrimitiveComponent.getAll()) {
   if ((await eda.dmt_SelectControl.getCurrentDocumentInfo())?.uuid !== doc.uuid) {
     throw new Error('The active PCB changed during export; discard these results and retry.');
   }
-  const pads = await safe(() => eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(c.getState_PrimitiveId()), []);
+  const pads = await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(c.getState_PrimitiveId());
+  if (!Array.isArray(pads)) throw new Error('Cannot read PCB component pads');
   let holePads = 0;
   let smdPads = 0;
   const padRecords = [];
@@ -120,8 +120,10 @@ for (const c of await eda.pcb_PrimitiveComponent.getAll()) {
     else mountType = 'SMT';
   }
   const layerId = layerNumber(safeSync(() => c.getState_Layer(), null));
-  const xRaw = Number(safeSync(() => c.getState_X(), null));
-  const yRaw = Number(safeSync(() => c.getState_Y(), null));
+  const xRaw = safeSync(() => c.getState_X());
+  const yRaw = safeSync(() => c.getState_Y());
+  const addIntoBom = c.getState_AddIntoBom();
+  if (typeof addIntoBom !== 'boolean') throw new Error('Cannot determine BOM membership');
   components.push({
     ref: safeSync(() => c.getState_Designator(), ''),
     name: safeSync(() => c.getState_Name(), ''),
@@ -130,12 +132,12 @@ for (const c of await eda.pcb_PrimitiveComponent.getAll()) {
     layer: layerName(layerId),
     xMm: Number.isFinite(xRaw) ? xRaw * 0.0254 : null,
     yMm: Number.isFinite(yRaw) ? yRaw * 0.0254 : null,
-    rotation: Number(safeSync(() => c.getState_Rotation(), 0)) || 0,
+    rotation: safeSync(() => c.getState_Rotation()),
     supplier: safeSync(() => c.getState_Supplier(), '') || '',
     supplierId: safeSync(() => c.getState_SupplierId(), '') || '',
     manufacturer: safeSync(() => c.getState_Manufacturer(), '') || '',
     manufacturerId: safeSync(() => c.getState_ManufacturerId(), '') || '',
-    addIntoBom: Boolean(safeSync(() => c.getState_AddIntoBom(), false)),
+    addIntoBom,
     uniqueId: safeSync(() => c.getState_UniqueId(), '') || '',
     primitiveId: safeSync(() => c.getState_PrimitiveId(), '') || '',
     mountType,
@@ -146,6 +148,14 @@ for (const c of await eda.pcb_PrimitiveComponent.getAll()) {
     otherProperty: plain(safeSync(() => c.getState_OtherProperty(), {}), {}),
   });
 }
+
+// Missing API evidence must never enable a drill-file waiver.
+const drillEvidence = await safe(async () => {
+  const vias = await eda.pcb_PrimitiveVia.getAll();
+  const pads = await eda.pcb_PrimitivePad.getAll();
+  if (!Array.isArray(vias) || !Array.isArray(pads)) return null;
+  return { viaCount: vias.length, standaloneHolePadCount: pads.filter(p => holeSize(p) > 0).length };
+});
 
 // ---- DRC and ratlines (release preconditions) ----
 const ruleConfiguration = await safe(() => eda.pcb_Drc.getCurrentRuleConfigurationName(), null);
@@ -165,12 +175,8 @@ const drcPassed = Boolean(
 const exportErrors = [];
 let nativeBom = null;
 try {
-  const file = await eda.pcb_ManufactureData.getBomFile(
-    'BOM',
-    'csv',
-    undefined,
-    [{ property: 'Add into BOM', includeValue: 'yes' }]
-  );
+  // Explicit 'yes' can exclude the checked parts. Verify default output against the snapshot.
+  const file = await eda.pcb_ManufactureData.getBomFile('BOM', 'csv');
   nativeBom = await filePayload(file);
   if (!nativeBom.ok) exportErrors.push(`Native BOM export failed: ${nativeBom.error || 'empty file'}`);
 } catch (e) {
@@ -246,6 +252,7 @@ return {
     },
   },
   stackup: plain(stackup, null),
+  drillEvidence,
   components,
   nativeBom,
   nativeCpl,

@@ -304,13 +304,14 @@ def cmd_collect(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_verify(args: argparse.Namespace, export: dict[str, Any], out_dir: Path | None) -> dict[str, Any]:
+def _run_verify(args: argparse.Namespace, export: dict[str, Any], out_dir: Path | None,
+                *, plan: dict[str, Any] | None, for_release: bool = False) -> dict[str, Any]:
     spec = load_json(args.spec)
-    plan = load_json(args.approved_plan) if getattr(args, "approved_plan", None) else None
     verification = verify_manufacturing(
         export,
         spec,
         approved_plan=plan,
+        for_release=for_release,
         cache_dir=getattr(args, "lcsc_cache", None),
         offline=bool(getattr(args, "offline", False)),
         check_stock=bool(getattr(args, "check_stock", False)),
@@ -321,10 +322,20 @@ def _run_verify(args: argparse.Namespace, export: dict[str, Any], out_dir: Path 
     return verification
 
 
+def _load_approval(path: str | None) -> dict[str, Any] | None:
+    if not path:
+        return None
+    plan = load_json(path)
+    if not isinstance(plan, dict):
+        raise DFMError('Expected an approved plan JSON object.')
+    return plan
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     export = _load_export(args.raw)
     out_dir = Path(args.out_dir)
-    verification = _run_verify(args, export, out_dir)
+    plan = _load_approval(args.approved_plan)
+    verification = _run_verify(args, export, out_dir, plan=plan)
     _print_verification_summary(verification, report_dir=out_dir)
     return 0 if verification["verdict"] in ("PASS", "PASS_WITH_WARNINGS") else 1
 
@@ -333,14 +344,13 @@ def _run_package_or_release(args: argparse.Namespace, export: dict[str, Any]) ->
     out_dir = Path(args.out_dir)
     if out_dir.exists() and any(out_dir.iterdir()):
         raise DFMError(f"Output directory is not empty; choose a fresh directory: {out_dir}")
-    verification = _run_verify(args, export, None)
+    plan = _load_approval(args.approved_plan)
+    verification = _run_verify(args, export, None, plan=plan, for_release=True)
     if verification["verdict"] == "FAIL":
         _write_verification_bundle(verification, export, out_dir)
         _print_verification_summary(verification, report_dir=out_dir)
         print("PACKAGE NOT CREATED: verification failed. Fix errors and rerun into a fresh directory.")
         return 1
-    spec = load_json(args.spec)
-    plan = load_json(args.approved_plan) if getattr(args, "approved_plan", None) else None
     result = package_release(verification, export, out_dir=out_dir, approved_plan=plan)
     _print_verification_summary(verification, report_dir=out_dir, zip_path=result["zipPath"])
     print(f"PACKAGE: {result['outDir']} ({result['artifactCount']} artifacts)")

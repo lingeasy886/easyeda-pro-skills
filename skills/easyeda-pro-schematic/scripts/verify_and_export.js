@@ -1,17 +1,17 @@
 /**
  * Project-Agnostic JLCEDA Pro Schematic Verification & Official Export Script
  *
- * Discovers all pages of the active schematic, saves them,
+ * Reads all pages of the active schematic without saving or changing zoom,
  * audits box geometry + orthogonal body crossings + tight parallel wires,
  * runs full DRC, exports Protel2 netlist + BOM rows + official vector PNG ZIP,
- * and leaves Sheet 1 focused and zoomed-to-fit.
+ * and restores the starting page after a successful export.
  */
 
 // Page discovery spans the project, but DRC, Protel2 and PNG use the active schematic.
 const rawPages = (await eda.dmt_Schematic.getAllSchematicPagesInfo()) || [];
 const active = await eda.dmt_SelectControl.getCurrentDocumentInfo();
 const currentPage = rawPages.find((p) => p.uuid === active?.uuid);
-if (!currentPage || (rawPages.length > 1 && rawPages.some((p) => !p.parentSchematicUuid))) {
+if (!active?.parentProjectUuid || !currentPage?.parentSchematicUuid || rawPages.some((p) => !p.parentSchematicUuid)) {
   throw new Error('Open a schematic page with an identifiable parent before verifying.');
 }
 const schematicUuid = currentPage.parentSchematicUuid;
@@ -22,6 +22,13 @@ const pages = rawPages.filter((p) => p.parentSchematicUuid === schematicUuid).ma
 
 const pageStats = [];
 const bomRows = [];
+const projectUuid = active.parentProjectUuid;
+async function ensurePage(uuid) {
+  const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+  if (doc?.uuid !== uuid || doc.parentProjectUuid !== projectUuid) {
+    throw new Error('Active project or sheet changed during verification. Discard this export.');
+  }
+}
 
 for (const p of pages) {
   const tabId = await eda.dmt_EditorControl.openDocument(p.uuid);
@@ -30,15 +37,7 @@ for (const p of pages) {
     try { await eda.dmt_EditorControl.waitForDocumentReady(tabId); } catch (e) {}
   }
   await new Promise((r) => setTimeout(r, 400));
-  if ((await eda.dmt_SelectControl.getCurrentDocumentInfo())?.uuid !== p.uuid) {
-    throw new Error(`Could not activate schematic page: ${p.name}`);
-  }
-  await eda.sch_Document.save();
-  try {
-    if (tabId) await eda.dmt_EditorControl.zoomToAllPrimitives(tabId);
-    else await eda.dmt_EditorControl.zoomToAllPrimitives();
-  } catch (e) {}
-  await new Promise((r) => setTimeout(r, 250));
+  await ensurePage(p.uuid);
 
   const comps = await eda.sch_PrimitiveComponent.getAll();
   const wires = await eda.sch_PrimitiveWire.getAll();
@@ -100,11 +99,12 @@ for (const p of pages) {
     return { minX, maxX, minY, maxY };
   }
 
-  // Build exact symbol bounding boxes for ALL parts (2-pin passives AND multi-pin ICs/connectors/relays/switches)
+  // Use symbol bounds where available, with a two-pin fallback estimate.
   const bodyBoxes = [];
+  const geometryGaps = [];
   for (const c of parts) {
     const des = c.getState_Designator();
-    const pins = (await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(c.getState_PrimitiveId())) || [];
+    const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(c.getState_PrimitiveId());
     const pinPts = pins.map((pin) => [pin.getState_X(), pin.getState_Y()]);
     const localBbox = await getLocalPartBbox(c);
     let wb = null;
@@ -121,13 +121,22 @@ for (const p of pages) {
     }
     if (wb) {
       bodyBoxes.push({ des, minX: wb.minX, maxX: wb.maxX, minY: wb.minY, maxY: wb.maxY, pinPts, pinCount: pins.length });
+    } else {
+      geometryGaps.push({ part: des, reason: 'missing body bounds' });
     }
+    const attrs = await eda.sch_PrimitiveAttribute.getAll(c.getState_PrimitiveId());
     bomRows.push({
       page: p.name,
+      pageUuid: p.uuid,
+      primitiveId: c.getState_PrimitiveId(),
+      addIntoBom: c.getState_AddIntoBom?.(),
+      addIntoPcb: c.getState_AddIntoPcb?.(),
+      attributes: attrs.map(a => [a.getState_Key(), a.getState_Value()]).sort(),
+      pins: pins.map(pin => [pin.getState_PinNumber(), pin.getState_NoConnected?.()]).sort(),
       desig: des,
       name: c.getState_Name(),
-      lcsc: c.getState_SupplierId ? c.getState_SupplierId() : '',
-      mfrPart: c.getState_ManufacturerId ? c.getState_ManufacturerId() : '',
+      lcsc: c.getState_SupplierId?.() ?? '',
+      mfrPart: c.getState_ManufacturerId?.() ?? '',
     });
   }
 
@@ -141,6 +150,8 @@ for (const p of pages) {
     if (localBbox) {
       const wb = transformBbox(localBbox, f.getState_X(), f.getState_Y(), f.getState_Rotation(), f.getState_Mirror());
       flagBoxes.push({ net, pinPt, minX: wb.minX, maxX: wb.maxX, minY: wb.minY, maxY: wb.maxY });
+    } else {
+      geometryGaps.push({ flag: net, reason: 'missing flag bounds' });
     }
   }
 
@@ -177,7 +188,7 @@ for (const p of pages) {
     // Check named NetLabels on this wire for forbidden center alignment AND component-body text overlap
     try {
       const kids = await eda.sch_PrimitiveAttribute.getAll(w.getState_PrimitiveId());
-      for (const k of kids || []) {
+      for (const k of kids) {
         if (k.getState_Key() === 'Name' && k.getState_Value()) {
           const val = k.getState_Value();
           const lx = k.getState_X(), ly = k.getState_Y();
@@ -205,13 +216,22 @@ for (const p of pages) {
           }
         }
       }
-    } catch (e) {}
+    } catch (e) {
+      geometryGaps.push({ wire: w.getState_PrimitiveId(), reason: String(e) });
+    }
 
     const line = w.getState_Line();
-    if (!line || !line.length) continue;
+    if (!Array.isArray(line) || !line.length) {
+      geometryGaps.push({ wire: w.getState_PrimitiveId(), reason: 'missing wire geometry' });
+      continue;
+    }
     const partsArr = Array.isArray(line[0]) ? line : [line];
     const wireSegs = [];
     for (const seg of partsArr) {
+      if (!Array.isArray(seg) || seg.length < 4 || seg.length % 2 || !seg.every(Number.isFinite)) {
+        geometryGaps.push({ wire: w.getState_PrimitiveId(), reason: 'invalid wire geometry' });
+        continue;
+      }
       // JLCEDA Pro stores merged multi-segment wires as flat 4-number segment tuples [x1,y1,x2,y2, x3,y3,x4,y4,...]
       // Step by 4 when length % 4 === 0 so consecutive independent segments never create phantom jumps!
       const step = seg.length % 4 === 0 ? 4 : 2;
@@ -219,7 +239,10 @@ for (const p of pages) {
         const x1 = seg[i], y1 = seg[i + 1], x2 = seg[i + 2], y2 = seg[i + 3];
         const isH = Math.abs(y1 - y2) < 0.5;
         const isV = Math.abs(x1 - x2) < 0.5;
-        if (!isH && !isV) continue;
+        if (!isH && !isV) {
+          geometryGaps.push({ wire: w.getState_PrimitiveId(), reason: 'non-orthogonal segment', x1, y1, x2, y2 });
+          continue;
+        }
         const segLen = Math.hypot(x2 - x1, y2 - y1);
         if (segLen < 0.5) continue;
         const sObj = { x1, y1, x2, y2, isH, isV, len: segLen };
@@ -249,7 +272,7 @@ for (const p of pages) {
         }
       }
     }
-    // Detect tiny <=6u micro-elbows on non-flag wires (two perpendicular segments meeting at a corner, both <=6u)
+    // Detect two joined perpendicular legs, each <=6.5u, on non-flag wires.
     const touchesFlag = wireSegs.some((s) =>
       flagBoxes.some(
         (fb) =>
@@ -259,7 +282,9 @@ for (const p of pages) {
     );
     if (!touchesFlag && wireSegs.length === 2) {
       const [a, b] = wireSegs;
-      if (a.isH !== b.isH && a.len <= 6.5 && b.len <= 6.5) {
+      const joined = [[a.x1, a.y1], [a.x2, a.y2]].some(([x, y]) =>
+        Math.hypot(x - b.x1, y - b.y1) < 0.5 || Math.hypot(x - b.x2, y - b.y2) < 0.5);
+      if (joined && a.isH !== b.isH && a.len <= 6.5 && b.len <= 6.5) {
         microJogs.push({ a: [a.x1, a.y1, a.x2, a.y2], b: [b.x1, b.y1, b.x2, b.y2] });
       }
     }
@@ -297,12 +322,14 @@ for (const p of pages) {
       }))
     : [];
 
+  await ensurePage(p.uuid);
   pageStats.push({
     uuid: p.uuid,
     name: p.name,
     parts: parts.length,
     totalComps: comps.length,
     wires: wires.length,
+    geometryGaps,
     compOverlaps,
     labelBodyHits,
     orthBodyHits,
@@ -314,16 +341,16 @@ for (const p of pages) {
   });
 }
 
-if ((await eda.dmt_SelectControl.getCurrentDocumentInfo())?.uuid !== pages[pages.length - 1].uuid) {
-  throw new Error('Active sheet changed during verification. Repeat this export.');
-}
+const lastPage = pages[pages.length - 1].uuid;
 let drc = null;
 try { drc = await eda.sch_Drc.check(true, false, true); }
 catch (e) { drc = [{ type: 'error', rule: 'DRC_CALL_FAIL', message: String(e) }]; }
+await ensurePage(lastPage);
 
 let netlist = '';
 try { netlist = await eda.sch_Netlist.getNetlist('Protel2'); }
 catch (e) { netlist = 'ERR:' + String(e); }
+await ensurePage(lastPage);
 
 let pngZipBase64 = '';
 let pngZipName = '';
@@ -343,13 +370,11 @@ try {
   pngZipBase64 = 'ERR:' + String(e);
 }
 
-// Leave Sheet 1 focused and zoomed-to-fit for immediate human review
-if (pages.length) {
-  const tab1 = await eda.dmt_EditorControl.openDocument(pages[0].uuid);
-  if (tab1) {
-    try { await eda.dmt_EditorControl.activateDocument(tab1); } catch (e) {}
-    try { await eda.dmt_EditorControl.zoomToAllPrimitives(tab1); } catch (e) {}
-  }
+await ensurePage(lastPage);
+if (active.uuid !== lastPage) {
+  const original = await eda.dmt_EditorControl.openDocument(active.uuid);
+  if (original) await eda.dmt_EditorControl.activateDocument(original);
+  await ensurePage(active.uuid);
 }
 
-return { schematicUuid, pageStats, drc, netlist, bomCount: bomRows.length, bomRows, pngZipName, pngZipBase64 };
+return { exportedAt: new Date().toISOString(), projectUuid, schematicUuid, pageStats, drc, netlist, bomCount: bomRows.length, bomRows, pngZipName, pngZipBase64 };

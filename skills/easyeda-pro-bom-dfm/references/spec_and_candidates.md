@@ -1,6 +1,6 @@
 # 输入格式：spec 与 candidates
 
-所有项目相关的配置都放在输入文件里；脚本不内置具体费用、网络名、位号、料号或坐标。以下示例全部使用中性占位符/虚构值。
+以下为通用模板。运行前替换尖括号占位符（料号须为 `C` 加数字），删除不适用的锁定项和 CPL 项。开关用 JSON 布尔值，容差用有限非负数，零容差有效；未知 `checks` 或 `match` 字段会报错。
 
 ## 1. `spec.json` 完整示例
 
@@ -111,6 +111,7 @@
 | `buildQuantity` | 否（默认 1） | 正整数；用于库存、采购 MOQ/阶梯价、安全库存；与已批准方案不一致报错 |
 | `currency` | 建议 | 目标币种；基线 LCSC 详情如有币种必须一致；否则取基线首个非空币种 |
 | `identity` | 建议 | 提供的 `projectUuid` / `boardUuid` / `pcbUuid` 必须与导出快照一致，用于防止导错板/旧文件 |
+| `approvedPlanId` | 换料后填写 | 绑定已批准的 `planId`。指定时 `verify`、`package`、`release` 均须提供匹配的 `--approved-plan`；无换料时可省略 |
 | `costModel` | 规划时强烈建议 | 见 [飞达换线成本模型](feeder_change_cost_model.md)；费用默认 0 |
 | `locks` | 否 | `refs` / `lcsc` / `lcscs` + `reason`；位号或料号命中即整组锁定 |
 | `protectedCategories` | 否 | 默认见示例；按类别文本匹配（英文按词首边界，避免把 `surface` 误当 `rf`） |
@@ -118,8 +119,8 @@
 | `allowProtectedSubstitutes` | 否（默认 `false`） | 全局允许受保护类别候选；也可在单条规则写 `allowProtected: true` |
 | `requireJlcDevice` / `requireTargetFootprint` | 否（默认 `true`） | 候选替换默认必须有 JLCEDA 器件 UUID 和目标封装名，避免只存在于 LCSC 数据里的不可贴装候选 |
 | `requirements[]` | 否 | `id`、`match`、`constraints`、`locked`、`allowValueChange`、`allowFootprintChange`、`allowProtected`、`searchQuery`、`searchLimit`；`match` 字段：`refs`/`lcsc`/`lcscs`/`refPrefix`/`value`/`footprint` |
-| `cpl.excludeRefs` | 否 | 从预期 CPL 范围排除的位号；对象形式带 `reason` 时核验记录；SMT 位号无理由只告警，不推荐 |
-| `cpl.includeRefs` | 否 | 额外要求出现在 CPL 的位号（如特殊装配件） |
+| `cpl.excludeRefs` | 否 | 数组，正式发布每项须含 `ref` 与非空 `reason`，且位号不得出现在原生 CPL；纯字符串只适合诊断 |
+| `cpl.includeRefs` | 否 | 额外要求出现在 CPL 的位号数组。两份清单的位号均须来自 BOM，不可重复或互相冲突 |
 | `stock.required` | 否（默认 `false`） | `true` 时即使不传 `--check-stock` 也强制库存门禁 |
 | `limits.maxUniqueParts` | 否 | 唯一 LCSC 料数上限；超限时回退/告警 |
 | `limits.maxUniquePerSide` | 否 | 整数（两面同限）或 `{"top": N, "bottom": M}` |
@@ -205,7 +206,7 @@ lcsc,value,package,category,jlcDeviceUuid,footprintUuid,symbolUuid,jlcFootprint,
 
 ## 3. 规则优先级与未覆盖组
 
-1. `requirements[]` 按顺序匹配，首个命中的规则生效；同一 LCSC 的位号若被不同规则/锁定状态拆分，会形成不同 BOM 组（避免锁定位号被连带替换）。
+1. `locks` 独立生效。`requirements[]` 优先采用首个命中的 `locked:true` 规则，否则用首个命中规则。不同规则或锁定状态会拆分同一 LCSC 的位号。`refs`、`lcscs`、`refPrefix` 可用非空字符串或非空字符串数组；`lcsc` 为单个 C 码。
 2. 未命中规则的组走 `strict_inferred`：`category`、`value`、`package` 与基线 LCSC 的 `paramList` 中所有 `isMain` 参数严格相等。若基线 LCSC 主参数不足，候选可能因 `missing_attribute` 被拒；此时应补一条显式规则。
 3. BOM 中已有的 LCSC 料会自动加入合并候选池（源码标记 `existingInBom`）：若它满足另一组的全部约束，可作为把两组统一为同一料号的候选，从而去掉一个飞达位/Extended 费。它不依赖关键词搜索命中，也不要求外部候选文件重复列出；计划中会带 `existing_bom_part_consolidation` 风险标记，仍需人工批准。
 4. 无变更时 `status=NO_CHANGE_RECOMMENDED`，仍可生成核验/发布包（不需要批准方案，除非你要求对比）。

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 from pathlib import Path
 
@@ -20,7 +21,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from bomdfm_lib import costing, lcsc, planning, units, verification  # noqa: E402
-from bomdfm_lib.common import sha256_file, sha256_json, write_json  # noqa: E402
+from bomdfm_lib.common import DFMError, run_lceda, sha256_file, sha256_json, write_json  # noqa: E402
 from bomdfm_lib.packaging import package_release  # noqa: E402
 
 CLI = SCRIPTS / "bom_dfm.py"
@@ -121,6 +122,7 @@ def make_comp(
         "padCount": 2,
         "holePadCount": 2 if mount == "THT" else 0,
         "smdPadCount": 0 if mount == "THT" else 2,
+        "pads": [{"hole": 1 if mount == "THT" else 0} for _ in range(2)],
         "uniqueId": f"uid-{ref}",
     }
 
@@ -190,6 +192,7 @@ def make_export(
                 {"layerId": 2, "layerName": "Bottom Layer", "layerType": "signal", "kind": "copper", "material": "Copper", "thickness": 0.035, "permittivity": 0, "lossTangent": 0, "isKeepIsland": False, "zIndex": 2},
             ],
         },
+        "drillEvidence": {"viaCount": 0, "standaloneHolePadCount": 0},
         "components": components,
         "nativeBom": {"ok": True, "name": "BOM.csv", "size": len(bom_bytes), "base64": base64.b64encode(bom_bytes).decode()},
         "nativeCpl": {"ok": True, "name": "CPL.csv", "size": len(cpl_bytes), "base64": base64.b64encode(cpl_bytes).decode()},
@@ -294,6 +297,18 @@ class TempDirCase(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Units / cost primitives
 # ---------------------------------------------------------------------------
+
+
+class CliEncodingTests(unittest.TestCase):
+    @patch('subprocess.run')
+    def test_utf8_pipe(self, run):
+        for encoding in ('utf-8', 'utf-8-sig'):
+            data = '{"ok":true,"value":"电源层"}'.encode(encoding)
+            run.return_value = subprocess.CompletedProcess([], 0, data, b'')
+            self.assertEqual(run_lceda('cli', 'session', __file__), '电源层')
+        run.return_value = subprocess.CompletedProcess([], 0, b'\xff', b'')
+        with self.assertRaisesRegex(DFMError, 'UTF-8'):
+            run_lceda('cli', 'session', __file__)
 
 
 class UnitsTests(unittest.TestCase):
@@ -492,6 +507,48 @@ class PlanningTests(TempDirCase):
         with self.assertRaises(Exception):
             planning.approve_plan(plan, approved_by="")
 
+    def test_queries_and_plan_validate_baseline_before_lookup(self):
+        for field, value, text in [('footprint', '', 'footprint is empty'), ('name', 'other', 'conflicting'),
+                                   ('footprint', 'other', 'conflicting'), ('supplierId', '', 'valid LCSC')]:
+            raw = make_export()
+            raw['components'].append(dict(raw['components'][0], ref='R2', **{field: value}))
+            with self.assertRaisesRegex(DFMError, text):
+                planning.generate_queries(raw, make_spec())
+            with self.assertRaisesRegex(DFMError, text):
+                planning.build_plan(raw, make_spec(), offline=True)
+
+    def test_plan_scope_and_approval_evidence(self):
+        cache, inputs = self._setup_cache()
+        opts = dict(candidates_path=self._write_json('candidates.json', inputs['candidates']), cache_dir=cache, offline=True)
+        plan = planning.build_plan(inputs['export'], inputs['spec'], **opts)
+        for key in ('projectUuid', 'boardUuid', 'pcbUuid'):
+            moved = dict(plan, identity={**plan['identity'], key: 'other'})
+            with self.assertRaises(DFMError):
+                planning.approve_plan(moved, approved_by='Reviewer')
+            with self.assertRaises(DFMError):
+                planning.build_plan(inputs['export'], dict(inputs['spec'], identity={key: 'other'}), **opts)
+        for patch in [dict(revision=' '), dict(identity={}), dict(buildQuantity=0)]:
+            incomplete = dict(plan, **patch)
+            incomplete['planId'] = planning.compute_plan_id(incomplete)
+            with self.assertRaises(DFMError):
+                planning.approve_plan(incomplete, approved_by='Reviewer')
+        approved = planning.approve_plan(plan, approved_by='Reviewer')
+        for key, value in [('approvedBy', True), ('approvedAt', 'invalid'), ('approvedAt', '2026-01-01')]:
+            invalid = copy.deepcopy(approved)
+            invalid['approval'][key] = value
+            self.assertRaises(DFMError, planning.verify_plan_integrity, invalid)
+        invalid = copy.deepcopy(inputs['export'])
+        invalid['components'][0]['layer'] = 'unknown'
+        self.assertRaises(DFMError, planning.build_plan, invalid, inputs['spec'], **opts)
+        for key in ('approvedAt', 'planDigest'):
+            incomplete = copy.deepcopy(approved)
+            del incomplete['approval'][key]
+            with self.assertRaises(DFMError):
+                planning.verify_plan_integrity(incomplete)
+        approved['changes'][0]['to']['jlcDeviceUuid'] = 'other'
+        with self.assertRaises(DFMError):
+            planning.verify_plan_integrity(approved)
+
     def test_existing_bom_part_consolidation(self) -> None:
         cache = self.tmp / "consolidation_cache"
         c1_meta = lcsc_record(
@@ -590,6 +647,260 @@ class PlanningTests(TempDirCase):
 
 
 class VerificationTests(TempDirCase):
+    def test_native_name_placeholders(self):
+        raw = make_export()
+        first, second = raw['components'][:2]
+        names = [first['name'], second['name']]
+        first.update(name='={Value}', otherProperty={'Value': names[0]})
+        second.update(name='={Manufacturer Part}', manufacturerId=names[1])
+        result = verification.normalize_export_components(raw)
+        self.assertEqual([c['name'] for c in result[:2]], names)
+        self.assertEqual(first['name'], '={Value}')
+        first['otherProperty'] = {}
+        self.assertEqual(verification.normalize_export_components(raw)[0]['name'], '={Value}')
+
+    def test_invalid_settings_and_lock_precedence(self):
+        for change in [dict(locks=[{}]), dict(locks=['R1']), dict(stock={'required': 'false'}),
+                       dict(locks=[dict(refs=1)]), dict(locks=[dict(lcsc='invalid')]),
+                       dict(locks=[dict(refs=[None])]), dict(identity={'pcbId': 'pcb'}),
+                       dict(requirements=[dict(match=dict(refPrefix=' '), locked=True)]),
+                       dict(requirements=[dict(match=dict(value=[]))]), dict(revision=True),
+                       dict(requirements=[dict(match=dict(footprint=' '))]),
+                       dict(checks={'requireDrc': False}), dict(cpl={'includeRefs': 'R1'}),
+                       dict(cpl={'excludeRefs': [{'ref': 'R1', 'reason': 1}]}),
+                       dict(cpl={'includeRefs': ['R1'], 'excludeRefs': ['R1']}),
+                       dict(cpl={'includeRefs': ['R1', ' R1 ']}),
+                       dict(requireJlcDevice='false'), dict(checks={'rotationStrict': 0}),
+                       dict(checks={'coordinateToleranceMm': -1}), dict(approvedPlanId=' '),
+                       dict(requirements=[{'match': {'ref': 'R1'}}]), dict(identity=[])]:
+            with self.subTest(change=change):
+                self.assertRaises(DFMError, planning.normalize_spec, make_spec(**change))
+        rules = [dict(match=dict(refPrefix='R')), dict(match=dict(refs=['R1']), locked=True)]
+        export = make_export()
+        self.assertFalse(planning.generate_queries(export, make_spec(requirements=rules, locks=[dict(refs=['U1', 'C1'])]))['queries'])
+
+    def test_cpl_scope_must_be_resolved_before_release(self):
+        raw = make_export()
+        for scope, code in [({'includeRefs': ['J1']}, 'CPL_INCLUDE_UNKNOWN_REF'),
+                            ({'excludeRefs': ['J1']}, 'CPL_EXCLUDE_UNKNOWN_REF'),
+                            ({'excludeRefs': ['R1']}, 'CPL_EXCLUSION_WITHOUT_REASON'),
+                            ({'excludeRefs': [{'ref': 'R1', 'reason': 'manual'}]}, 'CPL_EXCLUDED_PRESENT')]:
+            spec = make_spec(cpl=scope)
+            self.assertEqual(verification.verify_manufacturing(raw, spec)['verdict'], 'PASS_WITH_WARNINGS')
+            result = verification.verify_manufacturing(raw, spec, for_release=True)
+            self.assertIn(code, verification.error_codes(result))
+        raw = make_export(cpl_bytes=make_native_cpl(raw['components'][1:]))
+        self.assertEqual(verification.verify_manufacturing(raw, spec, for_release=True)['verdict'], 'PASS')
+
+    def test_snapshot_placement_evidence(self):
+        for field, value, code in [('rotation', None, 'CPL_SNAPSHOT_NO_ROTATION'),
+                                   ('rotation', 'NaN', 'CPL_SNAPSHOT_NO_ROTATION'),
+                                   ('xMm', None, 'CPL_SNAPSHOT_NO_COORDS'),
+                                   ('yMm', 'inf', 'CPL_SNAPSHOT_NO_COORDS'),
+                                   ('layerId', True, 'CPL_LAYER_MISMATCH'),
+                                   ('layer', 'unknown', 'CPL_LAYER_MISMATCH'),
+                                   ('layerId', 2, 'CPL_LAYER_MISMATCH')]:
+            raw = make_export()
+            raw['components'][0][field] = value
+            self.assertIn(code, verification.error_codes(verification.verify_manufacturing(raw, make_spec())))
+        raw = make_export()
+        raw['components'][0]['addIntoBom'] = 'false'
+        self.assertRaises(DFMError, verification.verify_manufacturing, raw, make_spec())
+
+    def test_zero_tolerance_and_cpl_units(self):
+        raw = make_export()
+        raw['components'][0].update(xMm=2.001, rotation=0.01)
+        spec = make_spec(checks=dict(coordinateToleranceMm=0, rotationToleranceDeg=0, rotationStrict=True))
+        codes = verification.error_codes(verification.verify_manufacturing(raw, spec))
+        self.assertTrue({'CPL_COORD_MISMATCH', 'CPL_ROTATION_MISMATCH'} <= set(codes))
+        text = make_native_cpl(raw['components']).decode('utf-16')
+        for invalid in [text.replace('Mid X', 'Mid X (mil)'), text.replace('2.0010', '2.0010in')]:
+            self.assertRaises(DFMError, verification.parse_cpl, invalid.encode('utf-16'))
+
+    def test_ambiguous_manufacturing_columns_and_layers(self):
+        raw = make_export()
+        text = make_native_cpl(raw['components']).decode('utf-16')
+        for old, new in [('Top', 'TopSilkscreen'), ('Top', '非顶层'), ('Top', 'Top/Bottom'), ('Mid Y', 'Mid Y\tY')]:
+            self.assertRaises(DFMError, verification.parse_cpl, text.replace(old, new).encode('utf-16'))
+        bom = make_native_bom(raw['components']).decode('utf-16').replace('Quantity', 'Quantity\tQty')
+        result = verification.verify_manufacturing(make_export(bom_bytes=bom.encode('utf-16')), make_spec(), for_release=True)
+        self.assertIn('NATIVE_BOM_UNPARSED', verification.error_codes(result))
+
+    def test_native_bom_quantity_and_file_size(self):
+        bom = make_native_bom(make_export()['components']).decode('utf-16')
+        for text in (bom.replace('Quantity', 'unknown'), bom.replace('\t1\t', '\t1.5\t')):
+            raw = make_export(bom_bytes=text.encode('utf-16'))
+            result = verification.verify_manufacturing(raw, make_spec(), for_release=True)
+            self.assertIn('NATIVE_BOM_UNPARSED', verification.error_codes(result))
+        raw = make_export()
+        raw['nativeBom']['size'] += 1
+        self.assertIn('INVALID_NATIVEBOM', verification.error_codes(verification.verify_manufacturing(raw, make_spec())))
+
+    def test_cpl_supplier_code_must_match_when_present(self):
+        text = make_native_cpl(make_export()['components']).decode('utf-16')
+        lines = [line + ('\tLCSC Part #' if i == 0 else '\tC9000001') for i, line in enumerate(text.splitlines())]
+        raw = make_export(cpl_bytes='\n'.join(lines).encode('utf-16'))
+        result = verification.verify_manufacturing(raw, make_spec(), for_release=True)
+        self.assertIn('CPL_LCSC_MISMATCH', verification.error_codes(result))
+
+    def test_gerber_exceptions_are_visible_and_limited(self):
+        for switch, file, blocking in [
+                ('requireTopBottomCopper', 'Gerber_TopLayer.GTL', True),
+                ('requireOutline', 'Gerber_BoardOutlineLayer.GKO', True),
+                ('requirePasteForSmt', 'Gerber_TopPasteMaskLayer.GTP', False),
+                ('requireSolderMask', 'Gerber_TopSolderMaskLayer.GTS', False),
+                ('requireSilkscreen', 'Gerber_TopSilkscreenLayer.GTO', False),
+                ('requireDrill', 'Drill_PTH_Through.DRL', False)]:
+            raw = make_export(gerber_overrides={file: None})
+            spec = make_spec(checks={switch: False})
+            for release in (False, True):
+                result = verification.verify_manufacturing(raw, spec, for_release=release)
+                if blocking and release:
+                    self.assertEqual(result['verdict'], 'FAIL')
+                else:
+                    self.assertEqual(result['verdict'], 'PASS_WITH_WARNINGS')
+                    self.assertIn('GERBER_REQUIREMENT_WAIVED', [w['code'] for w in result['warnings']])
+        raw['components'][0]['mountType'] = 'MIXED'
+        result = verification.verify_manufacturing(raw, spec, for_release=True)
+        self.assertIn('GERBER_MISSING_DRILL', verification.error_codes(result))
+
+    def test_drill_waiver_requires_positive_evidence(self):
+        spec = make_spec(checks={'requireDrill': False})
+        for change in [None, {}, {'viaCount': 1}, {'standaloneHolePadCount': 1}, {'viaCount': False}, 'pad', 'missing']:
+            raw = make_export(gerber_overrides={'Drill_PTH_Through.DRL': None})
+            if change == 'pad':
+                raw['components'][0]['pads'][0]['hole'] = 1
+            elif change == 'missing':
+                del raw['components'][0]['pads']
+            elif change:
+                raw['drillEvidence'].update(change)
+            else:
+                raw['drillEvidence'] = change
+            result = verification.verify_manufacturing(raw, spec, for_release=True)
+            self.assertIn('GERBER_MISSING_DRILL', verification.error_codes(result))
+
+    def test_stackup_diagnostic_and_release(self):
+        for kind in ['missing', 'duplicate', 'extra']:
+            raw = make_export()
+            if kind == 'missing':
+                del raw['stackup']
+            elif kind == 'duplicate':
+                raw['stackup']['layers'][1]['layerId'] = 1
+            else:
+                raw = make_export(gerber_overrides={'Gerber_InnerLayer1.G1': gerber_drawing().encode()})
+            self.assertEqual(verification.verify_manufacturing(raw, make_spec())['verdict'], 'PASS_WITH_WARNINGS')
+            result = verification.verify_manufacturing(raw, make_spec(), for_release=True)
+            self.assertIn('GERBER_EXTRA_INNER_LAYERS' if kind == 'extra' else 'STACKUP_UNAVAILABLE',
+                          verification.error_codes(result))
+
+    def test_artifacts_must_match_verification(self):
+        raw = make_export()
+        for change in ('missing', 'changed'):
+            result = verification.verify_manufacturing(raw, make_spec(), for_release=True)
+            if change == 'missing':
+                del result['artifacts']
+            else:
+                result['artifacts']['canonicalBomCsv'] += 'unverified'
+            with self.assertRaisesRegex(DFMError, 'artifacts'):
+                package_release(result, raw, out_dir=self.tmp / change)
+
+    def test_build_quantity_and_required_plan(self):
+        for qty in (True, 1.5, 0):
+            with self.assertRaises(DFMError):
+                planning.normalize_spec(make_spec(buildQuantity=qty))
+        result = verification.verify_manufacturing(make_export(), make_spec(approvedPlanId='required'), for_release=True)
+        self.assertIn('APPROVED_PLAN_REQUIRED', verification.error_codes(result))
+        self.assertIs(result['summary']['approvedPlanPassed'], False)
+
+    def test_electrical_evidence_is_independent(self):
+        spec = make_spec(checks={'requireDrcPass': False})
+        result = verification.verify_manufacturing(make_export(ratlines_zero=False), spec)
+        self.assertIn('RATLINES_NOT_ZERO', verification.error_codes(result))
+        for section, field, value, expected in [
+            ('ratlines', 'count', 1, 'RATLINES_NOT_ZERO'), ('ratlines', 'sample', None, 'RATLINES_NOT_ZERO'),
+            ('ratlines', 'hasMore', True, 'RATLINES_NOT_ZERO'), ('ratlines', 'sample', [{}], 'RATLINES_NOT_ZERO'),
+            ('drc', 'violations', None, 'DRC_FAILED'), ('drc', 'violations', [{}], 'DRC_FAILED'),
+            ('drc', 'failedItems', False, 'DRC_FAILED')]:
+            raw = make_export()
+            items = raw['electricalChecks'][section]
+            if value is None:
+                del items[field]
+            else:
+                items[field] = value
+            self.assertIn(expected, verification.error_codes(verification.verify_manufacturing(raw, make_spec())))
+
+    def test_release_requires_consistent_identity(self):
+        for invalid in [None, True, 'yesterday', '2026-01-01T00:00:00']:
+            raw = dict(make_export(), exportedAt=invalid)
+            result = verification.verify_manufacturing(raw, make_spec(), for_release=True)
+            self.assertIn('MISSING_EXPORT_TIME', verification.error_codes(result))
+        for key in ('board', 'project', 'pcb'):
+            raw = make_export()
+            raw[key]['uuid'] = True
+            self.assertRaises(DFMError, verification.verify_manufacturing, raw, make_spec(identity={}), for_release=True)
+        for section, field, value, expected in [
+            ('project', 'uuid', '', 'MISSING_PROJECT_ID'), ('board', 'uuid', ' ', 'MISSING_BOARD_ID'),
+            ('board', 'pcbUuid', 'other', 'IDENTITY_MISMATCH'), ('pcb', 'parentProjectUuid', 'other', 'IDENTITY_MISMATCH')]:
+            raw = make_export()
+            raw[section][field] = value
+            result = verification.verify_manufacturing(raw, make_spec(identity={}), for_release=True)
+            self.assertIn(expected, verification.error_codes(result))
+
+    def test_missing_relationships_are_not_inferred_from_ids(self):
+        for section, field in [('board', 'pcbUuid'), ('pcb', 'parentProjectUuid')]:
+            for value in [None, ' ', 'other', False]:
+                raw = make_export()
+                raw['pcbUuid'] = raw['pcb']['uuid']
+                if value is None:
+                    del raw[section][field]
+                else:
+                    raw[section][field] = value
+                missing = value in (None, ' ')
+                code = 'MISSING_IDENTITY_LINK' if missing else 'IDENTITY_MISMATCH'
+                spec = make_spec(identity={})
+                diagnostic = verification.verify_manufacturing(raw, spec)
+                self.assertIn(code, [item['code'] for item in diagnostic['warnings' if missing else 'errors']])
+                release = verification.verify_manufacturing(raw, spec, for_release=True)
+                self.assertIn(code, verification.error_codes(release))
+                self.assertRaisesRegex(DFMError, field, planning.generate_queries, raw, spec)
+                self.assertRaisesRegex(DFMError, field, planning.build_plan, raw, spec, offline=True)
+
+    def test_diagnostic_options_cannot_disable_release_checks(self):
+        spec = make_spec(checks={'requireDrcPass': False, 'requireZeroRatlines': False})
+        raw = make_export(drc_passed=False, ratlines_zero=False)
+        diagnostic = verification.verify_manufacturing(raw, spec)
+        self.assertIsNone(diagnostic['summary']['ratlinesZero'])
+        self.assertIsNone(diagnostic['summary']['drcPassed'])
+        self.assertIn('Diagnostic only', verification.render_verification_html(diagnostic))
+        self.assertEqual(diagnostic['verdict'], 'PASS_WITH_WARNINGS')
+        with self.assertRaises(DFMError):
+            package_release(diagnostic, raw, out_dir=self.tmp / 'diagnostic')
+        for command in [['package'], ['release', '--raw']]:
+            out = self.tmp / command[0]
+            proc = subprocess.run([sys.executable, CLI, *command, self.write_json('snapshot.json', raw),
+                                   '--spec', self.write_json('spec.json', spec), '--offline', '--out-dir', out],
+                                  capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            report = json.loads((out / 'verification' / 'verification.json').read_text(encoding='utf-8'))
+            self.assertTrue({'DRC_FAILED', 'RATLINES_NOT_ZERO'} <= set(verification.error_codes(report)))
+            self.assertFalse((out / 'MANIFEST.json').exists())
+        self.assertFalse(list(self.tmp.glob('*.zip')))
+
+    def test_release_input_binding_and_archive_conflict(self):
+        raw = make_export()
+        result = verification.verify_manufacturing(raw, make_spec(), for_release=True)
+        out = self.tmp / 'release'
+        with self.assertRaisesRegex(DFMError, 'snapshot'):
+            package_release(result, dict(raw, exportedAt='changed'), out_dir=out)
+        with self.assertRaisesRegex(DFMError, 'approval'):
+            package_release(result, raw, approved_plan={}, out_dir=out)
+        archive = self.tmp / 'test_release.zip'
+        archive.write_bytes(b'original')
+        with self.assertRaisesRegex(DFMError, 'already exists'):
+            package_release(result, raw, out_dir=out, package_name='test')
+        self.assertFalse(out.exists())
+        self.assertEqual(archive.read_bytes(), b'original')
+
     def test_clean_export_passes_and_canonical_files(self) -> None:
         export = make_export(envelope=True)
         result = verification.verify_manufacturing(export, make_spec(), cache_dir=self.tmp / "cache", offline=True)
@@ -681,7 +992,7 @@ class VerificationTests(TempDirCase):
         result = verification.verify_manufacturing(make_export(comps), make_spec(), offline=True)
         self.assertIn("BOM_PART_DATA_CONFLICT", verification.error_codes(result))
         # CPL references a ref not present in the BOM
-        cpl = make_native_cpl(comps).decode("utf-16") + "J9\t6.0000\t6.0000\tTop\t0.000\tX\tHDR\n"
+        cpl = make_native_cpl(comps).decode("utf-16") + "J1\t6.0000\t6.0000\tTop\t0.000\tX\tHDR\n"
         result2 = verification.verify_manufacturing(make_export(comps, cpl_bytes=cpl.encode("utf-16")), make_spec(), offline=True)
         self.assertIn("CPL_REF_NOT_IN_BOM", verification.error_codes(result2))
 
@@ -731,7 +1042,9 @@ class VerificationTests(TempDirCase):
             sig = approved["targetSignature"][comp["ref"]]
             comp["supplierId"], comp["name"], comp["footprint"] = sig["lcsc"], sig["comment"], sig["footprint"]
         export_applied = make_export(applied)
-        result_ok = verification.verify_manufacturing(export_applied, make_spec(buildQuantity=100), approved_plan=approved, offline=True)
+        result_ok = verification.verify_manufacturing(export_applied, make_spec(buildQuantity=100, approvedPlanId=approved['planId']), approved_plan=approved, offline=True)
+        mismatch = verification.verify_manufacturing(export_applied, make_spec(approvedPlanId='other'), approved_plan=approved)
+        self.assertIn('APPROVED_PLAN_REQUIRED', verification.error_codes(mismatch))
         self.assertEqual(result_ok["verdict"], "PASS", msg=json.dumps(result_ok["errors"], indent=2))
         self.assertTrue(result_ok["checks"]["approvedPlan"]["passed"])
         # An extra unapproved change fails parity.

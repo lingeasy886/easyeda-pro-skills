@@ -3,10 +3,9 @@
 ## Purpose
 
 For any feedback-driven change to an existing schematic, turn the requested
-change into a clear visual representation before editing the live JLCEDA Pro document. The
-user first confirms that the representation shows the correct target. Only after
-the change is technically ready and the user approves immediate execution may
-the design agent modify the schematic.
+change into a clear visual representation before editing the live JLCEDA Pro document.
+Check technical readiness and obtain approval for the target and execution.
+Section 3B defines the only timed exception for low-risk decisions.
 
 Reading, auditing and exporting do not require this gate. A brand-new blank
 design may be created from approved requirements; once the user feeds back a
@@ -132,26 +131,16 @@ BOM and safety**, with one clear recommended default — for example:
   clearly marked `(Recommended)`.
 
 **1-minute auto-proceed protocol:**
-1. Present the visual preview (HTML webpage by default) or concise decision
-   summary, clearly stating:
-   - the **recommended default option**;
-   - what remains unchanged (netlist, BOM, untouched pages);
-   - that this is a non-mandatory confirmation and will **proceed automatically
-     after 1 minute (60 seconds)** with the recommended option if no reply is
-     received.
-2. **Wait 1 minute (60s)** for a human response (use the host's non-blocking
-   timer/wakeup mechanism where available; never busy-loop shell `sleep`).
-   - *Host-limitation note*: If the host's interactive question UI blocks
-     indefinitely without timeout support, do not split minor confirmations
-     into multiple back-to-back blocking prompts — consolidate all pending
-     non-mandatory decisions (including target + immediate execution when ready)
-     into **one single concise prompt** with the recommended option first, or
-     use a non-blocking timed notice where supported.
-3. If **no user reply arrives within 1 minute**, begin executing the stated
-   recommended option automatically and record `AUTO_PROCEED_AFTER_60S` (with
-   timestamp, recommended scope and connectivity-unchanged guarantee) in the
-   approval/revision record. Summarize the auto-proceeded choice clearly in the
-   next progress update so the user can override or adjust at any time.
+1. Show the preview, recommendation and unchanged scope. If the host lacks a
+   reliable interruptible timer, or the user requested explicit sign-off, ask
+   once and **wait for explicit approval**. Do not announce a countdown.
+2. Otherwise announce the recommended action and the 60-second window. Start a
+   non-blocking host timer. Cancel automatic execution on any reply and follow
+   the user's instructions. Never infer elapsed time from silence or use shell sleep.
+3. Only after the timer actually expires without a reply, recheck the target,
+   baseline and readiness. Stop if anything changed. Record `AUTO_PROCEED_AFTER_60S`
+   with start/end times, scope and preserved constraints, apply only that choice
+   and describe it in the next update. Verify parity against the original baseline.
 
 ## 4. Avoid redundant split prompts when ready to modify
 
@@ -172,7 +161,7 @@ item), apply only the confirmed/recommended changes within scope. If
 implementation reveals a new electrical dependency, safety issue, part conflict
 or materially different high-impact geometry, pause and seek **mandatory**
 confirmation for that delta instead of silently expanding the change. After
-editing, run automated checks, the holistic module-by-module aesthetic audit
-(Stage 7) and independent review (Stage 8); send the reviewer the confirmed
-preview and approval/auto-proceed record so it can verify alignment with the
-intended target.
+editing, run Stage 6 (include the original `--baseline` for visual work), inspect
+the official images in Stage 7 and apply the [Stage 8 criteria](../SKILL.md#stage-8--independent-schematic-sign-off).
+When review is required include the preview and execution record. A timed notice
+never authorizes an electrical change, destructive rebuild, simulation or part substitution.

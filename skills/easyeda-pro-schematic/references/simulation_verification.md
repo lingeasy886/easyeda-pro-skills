@@ -154,6 +154,32 @@ when compatible and reference their source.
   plots. If a vendor model is unavailable, record the affected analysis as
   `UNVERIFIED` rather than substituting an unapproved ideal device.
 
+### Unloaded RC divider calibration (confirmed runs only)
+
+Run [run_spice_baseline.py](../scripts/run_spice_baseline.py) from the skill directory:
+
+```bash
+python3 scripts/run_spice_baseline.py --ngspice ngspice --output calibration
+python3 scripts/run_spice_baseline.py --ngspice ngspice --spec divider.json --output reduced-model
+```
+
+Use a new directory for each run. The first command uses a synthetic fixture.
+The second takes SI values, e.g. `{"vin_v":1,"rup_ohm":2000,"rdown_ohm":3000,"cap_f":1e-6,"tolerances_pct":[1,1,5]}`.
+Tolerance order is upper resistor, lower resistor, shunt capacitor. For a design,
+verify the exported pin sets, branches, values, tolerances and reference node first.
+Keep the export digest, terminal mapping, drive range, omitted loads and switch
+states alongside the spec. The script accepts numbers only; it cannot establish
+netlist parity or validate an ADC, switch, device rating or threshold.
+
+For nominal and all eight independent extrema, compare the DC sweep and gain
+`K = Rdown/(Rup+Rdown)`, unit AC magnitude crossing `K/√2` and 63.2% step time
+against `τ = (Rup ∥ Rdown) C` and `fc = 1/(2πτ)`. The sweep error is normalized
+to the full-scale output. Preserve each deck, log and two-column data file with
+`spice_baseline_results.json`. Exit 0 requires every error ≤1%; exit 1 indicates
+a failed criterion, 2 invalid inputs or missing evidence. Inspect individual
+statuses if a failed case coincides with missing data. The 1% limit checks
+solver agreement with each case, independent of the allowed component spread.
+
 ## 7. Status, evidence and sign-off
 
 Keep the following machine-readable and human-readable evidence under

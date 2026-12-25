@@ -12,7 +12,7 @@
 
 ### 2.1 规则匹配
 
-`spec.requirements[]` 的 `match` 支持（同时出现的字段为 AND）：
+`spec.requirements[]` 的 `match` 字段按 AND 匹配。命中的锁定规则优先，其余按配置顺序取首条；`spec.locks` 不受顺序影响。示例：
 
 ```json
 {
@@ -82,9 +82,9 @@
 
 ## 4. 批准流程与状态
 
-1. `plan` 输出 `status=PROPOSED_AWAITING_APPROVAL`，`planId` 绑定 `revision`、`buildQuantity`、`baselineSignature`、`targetSignature`。方案对象还记录逐项兼容证据与风险标记。
+1. 有替换时 `plan` 输出 `status=PROPOSED_AWAITING_APPROVAL`，`planId` 绑定 `schemaVersion`、`identity`、`revision`、`buildQuantity`、`baselineSignature`、`targetSignature` 和完整 `changes`。旧版摘要不兼容，须重新规划、预览和批准。
 2. 代理把 `plan.html`（可加 `changes.csv`）展示给使用者，说明：每项替换、总成本/采购/飞达/Extended 费用变化、假设、库存快照时间、封装变化需复核点、受保护/锁定项、求解器是 exact 还是 heuristic。
-3. 使用者明确确认全部变更后，执行 `bom_dfm.py approve ... --approved-by <approver> --note <note>`；`approval.planId` 必须匹配，`approval.planDigest` 绑定 `changes` 列表。若使用者只同意部分项，修改规则/候选/锁定范围后重出方案并重新确认，不要手工改批准文件。
+3. 使用者明确确认全部变更后，执行 `bom_dfm.py approve ... --approved-by <approver> --note <note>`。核对 `approval.planId`、`approvedBy`、带时区的 `approvedAt` 和 `planDigest`。保留原始批准记录，将 ID 写入发布配置 `approvedPlanId`。若只同意部分项，调整规则/候选/锁定范围后重出方案并重新确认。
 4. 落实替换后，核验时附 `--approved-plan`。`verify` 会比较当前所有 BOM 位号与 `targetSignature`：
    - 缺位号：`APPROVED_PLAN_REF_MISSING`；
    - 多出未批准位号：`UNAPPROVED_REF_ADDED`；

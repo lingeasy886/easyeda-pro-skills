@@ -26,11 +26,12 @@ env -u ELECTRON_RUN_AS_NODE "/Applications/嘉立创EDA(专业版).app/Contents/
 - `eda.dmt_Board.getCurrentBoardInfo()`：`uuid`、`name`、`schematic.uuid`、`pcb.uuid`。多板工程不要凭窗口标题猜。
 - `eda.pcb_PrimitiveComponent.getAll()`：返回 PCB 器件图元。常用 `getState_*`：
   - `Designator`、`Name`、`Footprint()?.name`、`Layer`（1=顶层，2=底层）、`X`/`Y`（PCB 内部坐标，`mm = 值 × 0.0254`，Y 向上）、`Rotation`、`Supplier`、`SupplierId`、`Manufacturer`、`ManufacturerId`、`AddIntoBom`、`UniqueId`、`PrimitiveId`、`OtherProperty`。
-  - `eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(id)` + `pad.getState_Hole()`：孔 > 0 判为通孔焊盘；全无孔判 `SMT`，混合判 `MIXED`。`getState_Net()`、`getState_PadNumber()` 可用于记录。
-- `eda.pcb_Layer.getStackup()`（类名 `PCB_Layer`）：返回 `{layers, totalThickness, unit}`；`layers[].kind === "copper"` 的层数用于核对 Gerber 内层数量。旧版本可能不存在该接口，导出脚本对其缺失做降级（`STACKUP_UNAVAILABLE` 警告）。
+  - `eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(id)` + `pad.getState_Hole()`：数组取第二项，保留原始量值，仅用正值判定有孔。全无孔判 `SMT`，全有孔判 `THT`，混合判 `MIXED`，无焊盘记 `UNKNOWN`。器件焊盘读取失败或孔径格式未知时停止。
+- `pcb_PrimitiveVia.getAll()` 与 `pcb_PrimitivePad.getAll()` 用于 `drillEvidence`；无法核实时为 `null`，正式发布不得豁免缺失钻孔文件。机械开槽与其他制孔需求另查结构图。
+- `eda.pcb_Layer.getStackup()`：返回 `{layers, totalThickness, unit}`。按 `kind=copper` 核对层 ID 和 Gerber 内层文件数；接口缺失或叠层无效时 `STACKUP_UNAVAILABLE`，诊断告警、正式发布阻断。
 - `eda.pcb_Drc.getCurrentRuleConfigurationName()`、`eda.pcb_Drc.checkDetailed({ includeGroups: true })`、`eda.pcb_Document.getCalculatingRatlineStatus()`、`eda.pcb_Document.getRatlines({ limit: 20 })`：
   - DRC 通过须同时检查 `state === "passed"`、`failedItems === 0`、`totalCount === 0`、`violations` 为空数组；`checkDetailed` 可能因检查规则不完整而抛错，不能视为通过。
-  - 飞线必须 `calculation === "active"`、`count === 0`、`hasMore === false`；分页对象的 `total` 可能缺失。
+  - 飞线必须 `calculation === "active"`、`count === 0`、`hasMore === false` 且 `items` 为空数组，才能导出 `zero=true` 与 `sample=[]`。仅在无后续页且有数组时，可用数组长度补缺失的 `total`。
 
 ## 3. 制造文件接口（`pcb_ManufactureData`）
 
@@ -39,16 +40,12 @@ env -u ELECTRON_RUN_AS_NODE "/Applications/嘉立创EDA(专业版).app/Contents/
 ### 3.1 BOM：`getBomFile`
 
 ```js
-await eda.pcb_ManufactureData.getBomFile(
-  'BOM',
-  'csv',
-  undefined,
-  [{ property: 'Add into BOM', includeValue: 'yes' }]
-);
+await eda.pcb_ManufactureData.getBomFile('BOM', 'csv');
 ```
 
 - 返回 `File`/`Blob`（或 `undefined`）。参数：`fileName`、`fileType: 'xlsx' | 'csv'`、`template`、`filterOptions`、`statistics`、`property`、`columns`、`assemblyVariantsConfig`。
-- **`csv` 实际是 UTF-16 文本（BOM `FF FE`）**，直接当 UTF-8 写 `.csv` 会乱码；官方 BOM 的列名/语言可能随模板/界面变化。本技能把原生字节原样保存为 `BOM_native.csv`，用 PCB 器件快照生成稳定的规范化 `BOM.csv`，并尝试对原生 BOM 做位号/数量/LCSC 一致性解析（表头识别不了只警告）。
+- 4.1.128 实测 `Add into BOM` 过滤项传 `includeValue: 'yes'` 会排除勾选项。省略过滤参数，逐项比对默认导出的位号与 `getState_AddIntoBom()` 勾选集合。
+- 官方 CSV 可为 UTF-16LE 制表符文本（`FF FE`）。采集阶段保留 `native_bom.bin`、`native_cpl.bin` 原始字节。正式发布必须能核对原生位号、数量与 LCSC，表头无法识别时仅诊断可降为警告。
 - 只有私有化部署的“一键导出制造文件” `getManufactureData()` 可以在非私有化版本调用时始终抛错；不要依赖它，按需分别调用 BOM/CPL/Gerber 接口。
 - `fileType: 'xlsx'` 可用于需要保留原生模板/列样式的场景；本技能选 CSV 是因为可仅靠 Python 标准库解析与留档，避免引入第三方 xlsx 依赖。
 
@@ -60,7 +57,8 @@ await eda.pcb_ManufactureData.getPickAndPlaceFile('CPL', 'csv', 'mm');
 
 - 参数：`fileName?`、`fileType: 'xlsx' | 'csv'`（默认 `xlsx`）、`unit: 'mm' | 'mil'`（示例也接受 `ESYS_Unit.MILLIMETER`，即字符串 `"mm"`）。
 - **`csv` 实际为 UTF-16LE + TAB 分隔且可能无扩展名**（官方文档明确按 `b"\\xff\\xfe"` 魔数判断）；本技能按 UTF-16/UTF-8/GB18030 解码并自动识别 Tab/逗号/分号。列名可能是 `Designator/Mid X/Mid Y/Layer/Rotation` 或本地化别名；解析器会做表头归一化。
-- CPL 是坐标/层/旋转的官方真值来源；`export_manufacturing.js` 另存结构化 PCB 坐标用于交叉核对，若两者不一致说明导出过期/对象不对/单位异常，发布前必须解决。
+- 仅按 `mm` 导出并解析坐标。交叉核对原生 CPL 和 PCB 的坐标、面别、旋转以及提供的料号。旋转超差默认告警，启用 `rotationStrict` 后阻断；交付前复核封装零度约定。
+- `Mid X/Y` 为贴装中心，`Ref X/Y` 为参考点。非对称封装二者可能不同；保留原生中心和超差记录，结合吸取位置、封装原点及装配方约定复核。名称模板 `={Value}`、`={Manufacturer Part}` 分别从器件属性和厂商型号解析，保留原始快照。
 
 ### 3.3 Gerber：`getGerberFile`
 
@@ -103,6 +101,6 @@ https://wmsc.lcsc.com/ftps/wm/product/detail?productCode=<C_CODE>
 ## 6. 已知边界与版本差异
 
 - `getState_Footprint()?.name` 的“封装名”是 JLCEDA 库显示名，不保证等于 LCSC 的 `encapStandard`；兼容性约束的 `package` 优先用 LCSC 归一化封装，`jlcFootprint` 用于记录应用后应出现的 JLCEDA 封装名并在批准一致性中比对。
-- 若目标 PCB 未保存或导出过程中活动文档切换，导出脚本会抛出“文档改变/请激活”的错误；重试前确认保存状态，不能把半途结果打包。
+- 脚本只读，在采集期间复核活动 PCB 身份，无法证明编辑器已保存或其间无人编辑。导出前人工确认目标和保存状态，期间保持工程静止；检测到切换、修改或来源不明时丢弃结果并重新采集。
 - 不同版本/模板下原生 BOM、CPL 的表头、编码、列顺序可能变化；核验器对常见变体做兼容，但发布前仍应在 `verification.json` 中查看 `checks.bom.native.parity` 与 `checks.cpl.encoding`/`rows`。解析不了应回到导出设置确认，而不是改解析结果。
 - 本技能不调用任何会改动工程的方法（不 import、不 save、不 rebuild pour、不打开/关闭标签页）；唯一写操作是规划输出目录/发布目录中的文件。

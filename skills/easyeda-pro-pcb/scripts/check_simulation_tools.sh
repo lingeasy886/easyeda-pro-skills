@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -u
 
+case "${1:-list}" in
+  list) required=() ;;
+  spice) required=(ngspice) ;;
+  si) required=(openEMS gerber2ems gerbv) ;;
+  *) echo 'Usage: check_simulation_tools.sh [list|spice|si]' >&2; exit 2 ;;
+esac
+
 report_tool() {
   local name="$1"
   if command -v "$name" >/dev/null 2>&1; then
@@ -13,10 +20,12 @@ report_tool() {
 echo "Environment"
 printf '  OS: %s\n' "$(uname -srm 2>/dev/null || echo unknown)"
 
-if command -v python3 >/dev/null 2>&1; then
-  py_version="$(python3 -c 'import sys; print(".".join(map(str, sys.version_info[:3])))' 2>/dev/null || echo unknown)"
+for py in python3 python; do
+  if py_version="$("$py" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))' 2>/dev/null)"; then break; fi
+done
+if [ -n "$py_version" ]; then
   printf '  Python: %s\n' "$py_version"
-  python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null \
+  "$py" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null \
     && echo "    >=3.11: yes" || echo "    >=3.11: no (check gerber2ems version requirements)"
 else
   echo "  Python: missing"
@@ -43,3 +52,12 @@ Suggested path
   - Full IBIS/AMI/SerDes sign-off: commercial SI solver and qualified models are still required.
 This script only inspects the environment; it does not install packages or change the PCB.
 EOF
+
+status=0
+for tool in "${required[@]}"; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "Required command missing: $tool" >&2
+    status=1
+  fi
+done
+exit "$status"

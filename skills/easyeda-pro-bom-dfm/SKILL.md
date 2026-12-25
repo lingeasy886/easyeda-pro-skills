@@ -17,6 +17,8 @@ metadata:
 
 本技能闭环：**基线快照 → LCSC 数据与候选 → 兼容/Basic 筛选 → 飞达换线成本优化 → 人工批准 → 最小范围落实 → 一键 BOM/CPL/Gerber 核验 → 不可变发布包**。默认读取真实工程数据；只有 Stage 4 的已批准替换会改动原理图/PCB，且必须按 `easyeda-pro-schematic` / `easyeda-pro-pcb` 的确认与质检流程执行。
 
+按任务选择入口：只做成本评估时止于 Stage 3 预览；只做制造诊断时直接使用同版快照执行 Stage 5 `verify`；无换料的发布从 Stage 0 转 Stage 5–6。已批准换料先对照原理图与 PCB 基线，完成 Stage 4 回读与对应设计验收后再发布。任何 CLI 子命令都不会代替设计技能写入工程。
+
 ## 不可违反的规则
 
 1. **先读后写、先批后改**：`collect`、`queries`、`search`、`plan`、`verify`、`release --raw` 只读；`plan` 不会改动实时工程。任何器件/BOM/封装变更都必须在 `plan.html` 预览后获得使用者**明确确认**，并用 `approve` 记录 `approvedBy`、`note`、`approvedAt` 与 `planId`。不得由代理自行批准，不得跳过确认。
@@ -37,7 +39,7 @@ metadata:
 | 候选池 | `--candidates <candidates.json\|csv>` | JLCEDA 库搜索结果或人工/AI 整理的候选；含 LCSC、参数、`jlcDeviceUuid`、`jlcFootprint` 等 |
 | LCSC 缓存 | `--lcsc-cache <dir>` | 每个 LCSC 编号的详情 JSON；离线/可复现运行必需 |
 | 制造快照 | `export_manufacturing.js` 输出 | PCB 器件、坐标/层/焊盘类型、DRC/飞线、叠层、原生 BOM/CPL/Gerber |
-| 批准档案 | `approved_plan.json` | `approve` 输出，`planId` 与 `targetSignature` 绑定批准范围 |
+| 批准档案 | `approved_plan.json` | 有换料时将 `planId` 写入发布配置 `approvedPlanId`，核验和打包均传 `--approved-plan`；未设 ID 且未传文件时不检查换料 |
 | 发布目录 | `--out-dir <fresh-dir>` | BOM、CPL、Gerber、核验证据、清单、校验和、README 与 ZIP |
 
 完整字段与示例见 [spec 与候选格式](references/spec_and_candidates.md)、[发布包规范](references/release_package_spec.md) 与 [BOM/CPL/Gerber 核验细则](references/manufacturing_checks.md)。
@@ -52,7 +54,7 @@ metadata:
      --out-dir ./eda/bom-dfm/<revision>/capture
    ```
    也可由 `LCEDA-Pro invoke --code-file <SKILL_DIR>/scripts/export_manufacturing.js` 得到 JSON 后传给 `plan` / `verify` / `release --raw`。脚本返回 `exportErrors` 必须逐条处理；`nativeBom`/`nativeCpl`/`gerber` 任一缺失都不能进入发布。
-3. 读取工程身份（project/board/pcb UUID、名称）、叠层、`exportedAt` 与基线哈希，写入 `spec.identity` 和 `spec.revision`。如果工程有多块板/多个版本，明确本次发布的唯一对象。
+3. `queries`、`plan` 和正式发布要求工程、Board、PCB 身份完整，`board.pcbUuid`、`pcb.parentProjectUuid` 必须分别指向目标 PCB 和工程。建议在 `spec.identity` 中另填 `projectUuid`、`boardUuid`、`pcbUuid` 作为独立期望值。在 `spec.revision` 中填写版本，另存名称、叠层、采集时间及基线哈希。多板或多版本时明确本次发布的唯一对象。
 4. 若没有现成 `spec.json`，按项目实际准备：`buildQuantity`、币种、费用参数与当前产线已装载料（`costModel.lineState`）、锁定清单、受保护类别、兼容规则、CPL 排除/纳入位号、检查阈值。可参考 [替代与批准策略](references/substitution_policy.md) 与 [飞达换线成本模型](references/feeder_change_cost_model.md)。
 
 ## Stage 1 — BOM 归一化、LCSC 数据与候选发现
@@ -74,7 +76,7 @@ metadata:
 
 `plan` 对每个 BOM 组依次执行：
 
-- **归属规则**：按 `requirements[].match`（`refs` / `lcsc` / `lcscs` / `refPrefix` / `value` / `footprint`）匹配；显式规则优先。没有规则时退化为 `strict_inferred`：以基线 LCSC 的类别、值、封装及所有 `isMain` 主参数做严格相等约束，仅作为低置信候选，仍需人工批准。
+- **归属规则**：`locks` 始终生效。`requirements[].match` 的各字段同时满足才算命中，优先取首条命中的 `locked:true` 规则，否则取首条命中规则。未命中时使用 `strict_inferred`：按基线类别、值、封装及 `isMain` 主参数严格相等筛选，仍需工程复核和人工批准。
 - **隐式护栏**：除非规则显式 `allowValueChange` / `allowFootprintChange`，自动加入“值相等”和“封装/焊盘类别相等”约束。`value`/`package` 必须大小写无关且带单位归一化比较（`100nF == 0.1uF`、`50V >= 16V`）；不能解析的约束（如范围/复合温漂单位）按文本比较，比较失败即拒绝。
 - **候选硬门槛**：必须满足全部约束；默认必须是 Basic（`allowExtendedSubstitutes` 才能放宽）；库存必须覆盖 `需求 = 单板用量 × buildQuantity × (1 + safetyStockPct/100) + minStockBuffer`；必须有可解析阶梯价和相同币种；默认必须有 JLCEDA 器件 UUID 与目标封装名（`requireJlcDevice` / `requireTargetFootprint`）；保护类别默认拒绝。
 - **记录证据**：每个合格候选保留逐项约束（要求值、实际值、通过/失败）、数据来源（网络/缓存/候选快照）、库存/阶梯价假设与风险标记；每个被拒候选保留原因，方便复核和调整规则。
@@ -110,11 +112,11 @@ metadata:
      --out ./eda/bom-dfm/<revision>/plan/approved_plan.json \
      --approved-by "<explicit approver>" --note "<scope / conditions>"
    ```
-   `approve` 校验 `planId` 未变并记录 `planDigest`。不得伪造批准人/时间；全部变更一次批准，部分批准只能通过修改规则/候选后重出方案。
+   `planId` 绑定格式版本、工程/Board/PCB 身份、修订版、装配数量、基线与目标签名及完整 `changes`。`approve` 校验这些字段，记录批准人、时间与 `planDigest`。旧算法生成的方案或部分批准必须重出方案并重新确认。摘要只能核对文件内容，另存使用者的明确批准记录。
 
 ## Stage 4 — 落实已批准替换（唯一允许写工程的地方）
 
-1. 读取 `approved_plan.json` 并校验完整性；只处理 `changes[]` 列出的 `refs`、`from.lcsc → to.lcsc`、目标值/封装。不得借用优化名义改动其它位号或布局。
+1. 校验 `approved_plan.json` 完整性，并逐位号核对执行前快照与 `baselineSignature`。不符时暂停，核实是否已部分执行或基线发生变化。只处理 `changes[]` 列出的 `refs`、`from.lcsc → to.lcsc`、目标值/封装。
 2. 通过 `easyeda-pro-schematic` 的确认/替换流程在 JLCEDA Pro 中把目标位号换为已批准的新器件（系统库，核对 `jlcDeviceUuid`、`jlcFootprintUuid`、LCSC 编号、制造商料号、值/Basic 级别）。同步/核对 PCB 时按 `easyeda-pro-pcb` 规则读回实际封装、焊盘、极性/1 脚、方向与坐标；封装名或焊盘变化必须在批准前已提示，必要时重新布局并重跑 DRC。禁止仅改 `supplierId` 字段冒充换料；禁止重建全页/全板来“省事”。
 3. 保存后重新采集新的制造快照（新目录），运行 `verify`/`release` 并附 `--approved-plan`，确认：
    - 当前 `addIntoBom` 的 `targetSignature` 与批准目标逐位号一致（LCSC、值、封装）；
@@ -134,7 +136,7 @@ python3 <SKILL_DIR>/scripts/bom_dfm.py release \
   --out-dir ./eda/releases/<revision>
 ```
 
-- 已有采集 JSON 时用 `--raw capture/manufacturing.json` 代替 `--session`；只核验不打包用 `verify`，已有 JSON 直接打包用 `package`。
+- 已有采集 JSON 时用 `--raw capture/manufacturing.json` 代替 `--session`，也可用 `package capture/manufacturing.json`。无换料且未绑定方案时省略 `--approved-plan`。`verify` 只作诊断，不能把诊断报告直接打包。`package` 与 `release` 均重新按正式标准核验，打包前核对快照、批准方案和构件摘要。
 - `release`/`package` 先运行核验；`FAIL` 时只写 `verification/` 证据并以退出码 1 结束，不生成 `MANIFEST.json`/ZIP。成功时生成发布目录与同级 `<name>_<revision>_release.zip`（若同名 ZIP 已存在会拒绝覆盖，换新的目录/版本）。
 - 需要离线可复现时加 `--offline`（库存核验必须命中缓存）；`--refresh-stock` 会绕过缓存重新请求 LCSC，网络失败即库存门禁失败，不会当作有货。
 
@@ -142,11 +144,11 @@ python3 <SKILL_DIR>/scripts/bom_dfm.py release \
 
 | 域 | 必须证明 / 失败条件 |
 | :--- | :--- |
-| 身份与来源 | project/board/pcb 与 `spec.identity` 一致；`revision` 非空；`exportErrors` 为空；原生 BOM/CPL/Gerber 均存在可解码；无重复位号 |
-| 电气 | `requireDrcPass` 时 DRC 必须 `passed`、`failedItems=0`、`totalCount=0`、`violations=[]`；`requireZeroRatlines` 时飞线计算 `active`、`count=0`、`hasMore=false` |
-| BOM | 覆盖所有 `addIntoBom` 位号；每个料有有效 LCSC C 编号/封装；同 LCSC 不出现冲突值/封装；原生 BOM 可解析时必须与结构化快照一致；数量和位号分组自洽 |
-| CPL | 解析成功（UTF-16/UTF-8、Tab/逗号、中英文表头）；所有 SMT 位号（及未知安装类型）出现，除非 `cpl.excludeRefs` 给出理由；CPL 位号必须在 BOM 中；层/坐标回比 PCB 快照（容差可配）；同面中心不重合；位号中心在外框包络+余量内；焊盘/STL/丝印字段不一致只警告；旋转差异默认警告、`rotationStrict=true` 才阻断 |
-| Gerber | ZIP 安全（无绝对路径/`..`/重复项）；有顶/底铜、顶/底阻焊、顶/底丝印、外框；按叠层核对内层铜数量；有钻孔且 Excellon 头/刀表/命中数有效；有 SMT 贴装的面必须有对应钢网层；Gerber 有 `%FS`/`%MO`/`%ADD`/`M02*`；非丝印图形超出外框+余量报错，丝印只警告；丝印外框退化/缺失阻断 |
+| 身份与来源 | 正式发布要求完整 project/board/pcb 身份及带时区采集时间；核对关联与 `spec.identity` 提供的期望值；`revision` 非空，无导出错误或重复位号，三份原生文件可解码 |
+| 电气 | 诊断可独立设置 `requireDrcPass` 和 `requireZeroRatlines`。正式发布强制 DRC 通过且错误数、总数、违规列表均为空或零；飞线计算 `active`、`count=0`、`hasMore=false`、`sample=[]`、`zero=true` |
+| BOM | 覆盖 `addIntoBom=true` 位号；料号和封装有效，同 LCSC 的值/封装一致；正式发布须解析原生 BOM，核对位号、数量、LCSC |
+| CPL | 按毫米核对预期位号、层、坐标、同面中心距和外框包络；提供的料号须一致。正式发布禁止跳行、未知配置位号、无理由排除和已排除位号残留；旋转超差默认告警，`rotationStrict=true` 时阻断 |
+| Gerber | 正式发布要求有效叠层、顶底铜、板框与准确的内层铜数量。默认检查阻焊、丝印、贴装面钢网、钻孔和图形范围。仅按已确认工艺使用核验细则允许的豁免，并逐项复核警告 |
 | 库存（选定） | `spec.stock.required` 或 `--check-stock` 时：每个唯一 LCSC 的需求 = 单板数量×`buildQuantity`×安全系数+最小缓冲；必须拿到有效 `stockNumber` 且 `>=` 需求；网络/缓存失败、库存未知都阻断 |
 | 批准一致性 | 提供 `--approved-plan` 时必须完整性校验通过、身份/数量/版本一致；当前 BOM 的全部位号与 `targetSignature` 的 LCSC/值/封装一致；未批准位号新增/缺失/改料均阻断 |
 

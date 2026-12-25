@@ -22,6 +22,7 @@ from .common import (
     sha256_bytes,
     sha256_file,
     sha256_json,
+    unwrap_export,
     write_json,
 )
 from .verification import error_codes
@@ -162,16 +163,32 @@ def package_release(
             f"Cannot package a failed verification ({verification.get('verdict')}): "
             + ", ".join(error_codes(verification)[:8])
         )
+    if verification.get('forRelease') is not True:
+        raise DFMError('Run release verification before packaging.')
+    artifacts = verification.get('artifacts')
+    if not artifacts or verification.get('artifactsSha256') != sha256_json(artifacts):
+        raise DFMError('Missing or changed verified artifacts.')
     s = verification.get("summary") or {}
+    export = unwrap_export(export)
+    if verification.get('exportSha256') != sha256_json(export):
+        raise DFMError('Release snapshot differs from verified export.')
+    if verification.get('approvedPlanSha256') != (sha256_json(approved_plan) if approved_plan is not None else None):
+        raise DFMError('Release approval differs from verified plan.')
     revision = safe_filename(str(s.get("revision") or ""), "unversioned")
     identity = verification.get("identity") or {}
+    if s.get("drcPassed") is not True or s.get("ratlinesZero") is not True:
+        raise DFMError("Release requires clean DRC and proven zero ratlines.")
+    if not all((identity.get("actual") or {}).get(k, '').strip() for k in ("projectUuid", "boardUuid", "pcbUuid")):
+        raise DFMError("Release requires project, board and PCB identity.")
     board_name = safe_filename(
         str(identity.get("boardName") or identity.get("pcbName") or "board"),
         "board",
     )
     base_name = package_name or f"{board_name}_{revision}"
+    zip_path = Path(out_dir).parent / f"{base_name}_release.zip"
+    if zip_path.exists():
+        raise DFMError(f"Release archive already exists; choose a fresh revision or parent directory: {zip_path}")
     root = fresh_dir(out_dir, label="Release directory")
-    artifacts = verification.get("artifacts") or {}
     written: list[dict[str, Any]] = []
 
     def emit(rel: str, data: bytes | str, role: str) -> Path:
@@ -248,6 +265,7 @@ def package_release(
         "warnings": verification.get("warnings") or [],
         "errors": verification.get("errors") or [],
         "specSha256": sha256_json(verification.get("spec") or {}),
+        'exportSha256': verification['exportSha256'],
         "approvedPlanSha256": sha256_json(approved_plan) if approved_plan is not None else None,
         "artifactCount": 0,
         "artifacts": [],
@@ -274,11 +292,8 @@ def package_release(
     _write_text(sums_path, "\n".join(sums_lines) + "\n")
 
     # Deterministic ZIP next to the release directory; never overwrite an existing archive.
-    zip_path = root.parent / f"{base_name}_release.zip"
-    if zip_path.exists():
-        raise DFMError(f"Release archive already exists; choose a fresh --out-dir: {zip_path}")
     fixed_time = (2020, 1, 1, 0, 0, 0)
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(zip_path, "x", compression=zipfile.ZIP_DEFLATED) as zf:
         for path in sorted([p for p in root.rglob("*") if p.is_file()], key=lambda p: p.relative_to(root).as_posix()):
             info = zipfile.ZipInfo(path.relative_to(root).as_posix(), date_time=fixed_time)
             info.compress_type = zipfile.ZIP_DEFLATED

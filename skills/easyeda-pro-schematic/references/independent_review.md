@@ -1,6 +1,6 @@
 # Independent schematic review
 
-> **When to skip (token-saving fast-path):** Do **not** launch this Stage 8 independent review subagent when a revision ONLY changes visual drawing/connection representation (wire shortening, direct wiring vs NetLabel, symbol flip/regrouping, sheet-size `A4/A3/A2` adjustment) with **zero electrical logic, connectivity, BOM, or polarity change**, and automated Stage 6 DRC (`0`) + geometry (`0`) + mechanical netlist/BOM parity (`exact_partition_match == true`, `named_net_diff == []`, `bom_exact_match == true`) all pass. Run this review for new designs, electrical/topology/BOM/value/safety changes, unexpected parity mismatches, or explicit user review requests.
+Follow the [Stage 8 criteria](../SKILL.md#stage-8--independent-schematic-sign-off). A visual revision qualifies for the exception only after Stage 6 passes with all six baseline comparisons and Stage 7 is complete. An explicit review request always takes precedence. For a read-only assessment, review the requested evidence and report omissions without editing or starting another review.
 
 ## Brief for the reviewer
 

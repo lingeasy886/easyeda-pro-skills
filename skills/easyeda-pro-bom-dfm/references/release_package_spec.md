@@ -3,7 +3,8 @@
 ## 1. 原则
 
 - **同源**：同一发布目录只包含同一次 `export_manufacturing.js` 快照派生的 BOM、CPL、Gerber、批准方案与核验证据。
-- **门禁后打包**：只有 `verdict` 为 `PASS` 或 `PASS_WITH_WARNINGS` 才创建发布包；`FAIL` 时只写核验证据。
+- **门禁后打包**：`package` 和 `release` 重新执行[正式核验](manufacturing_checks.md)，仅当 `forRelease=true` 且 `verdict` 为 `PASS` 或 `PASS_WITH_WARNINGS` 才打包；`FAIL` 时只写核验证据。`verify` 结果仅供诊断。
+- 打包前复算完整快照 `exportSha256`、批准方案 `approvedPlanSha256`（无方案为 `null`）和待写构件集合 `artifactsSha256`，比对核验记录。发布包内的精简快照已去除原生载荷；复跑请保留原始采集数据。摘要仅用于检查一致性，另存人的批准记录。
 - **不可变**：输出目录必须不存在或为空；目标 `<name>_<revision>_release.zip` 已存在时拒绝覆盖。修改后换新目录/版本重新生成，旧包不手改。
 - **可校验**：每个文件都有 SHA-256；`MANIFEST.json` 给出汇总、门禁、批准信息与构件哈希；`SHA256SUMS` 覆盖除自身外全部文件（含 `MANIFEST.json`）。
 - **可复现 ZIP**：ZIP 成员按路径排序、使用固定时间戳（2020-01-01 00:00:00）与 DEFLATE 压缩，同一目录内容重复打包得到相同成员内容；不包含目录自身或上一级 ZIP。
@@ -52,7 +53,7 @@
   - 来自官方原生 CPL 解析结果，再与 PCB 快照比对；不会用快照坐标重新生成一个“看似一致”的 CPL；
   - 原生 CPL 的额外列（Val/Package 等）在 `CPL_extended.csv` 中提供。
 - 原生文件 `BOM_native.csv` / `CPL_native.csv` 保留官方字节（常见 UTF-16），不强制转码；主要给审计/回溯用。需要人工阅读/二次编辑时用规范化 `BOM.csv` / `CPL.csv`。不要在已发布包内覆盖原生文件。
-- 若原生 BOM 解析失败（模板/列名变化），只产生 `NATIVE_BOM_UNPARSED` 警告并以结构化快照生成 BOM；不会伪造“匹配”。若原生 CPL 解析失败则阻断，不放行。
+- 正式发布要求原生 BOM 位号、数量和料号一致，原生毫米 CPL 可完整解析。原生 BOM 无法解析、CPL 跳行、叠层缺失或内层铜数量不符均需修复后重新核验。
 
 ## 4. MANIFEST.json 字段
 
@@ -96,6 +97,7 @@
   "warnings": [],
   "errors": [],
   "specSha256": "<hash of canonical normalized spec>",
+  "exportSha256": "<hash of complete normalized export JSON>",
   "approvedPlanSha256": "<hash or null>",
   "artifactCount": 15,
   "artifacts": [
@@ -151,8 +153,8 @@ sha256sum -c SHA256SUMS          # Linux
 
 ## 7. 交付检查单
 
-- [ ] `plan.html` 与（如有替换）`approved_plan.json` 的 `planId`/`targetSignature` 已让使用者确认，`approval.approvedBy` 为明确批准人；`verify` 的批准一致性通过。
-- [ ] `MANIFEST.json` 的 `verdict` 不是 `FAIL`；`errors` 为空；`warnings` 已阅读并向使用者说明（尤其 `CPL_ROTATION_MISMATCH`、`CPL_THT_PRESENT`、`CPL_EXCLUSION_WITHOUT_REASON`、`NATIVE_BOM_UNPARSED`、`STACKUP_UNAVAILABLE`）。
+- [ ] 有换料或 `spec.approvedPlanId` 时，核对经使用者确认的 `planId`、`targetSignature`、批准人和时间，正式核验的批准一致性通过。旧方案重新规划并批准。
+- [ ] `MANIFEST.json` 的 `verdict` 为 `PASS` 或 `PASS_WITH_WARNINGS`；`errors` 为空；`warnings` 已阅读并向使用者说明（尤其 `CPL_ROTATION_MISMATCH`、`CPL_THT_PRESENT`、`GERBER_REQUIREMENT_WAIVED`）。
 - [ ] 库存门禁状态明确：`stockStatus` 为 `passed`（并说明缓存/网络/时间）或 `skipped`（明确告知下单前需复核）；不能把 `skipped` 说成已确认有货。
 - [ ] `MANIFEST.json` 中 identity 的 project/board/pcb 与目标工程一致；`buildQuantity`/`revision` 正确；ZIP 路径与 SHA-256 已记录。
 - [ ] `BOM.csv` / `CPL.csv` 为 UTF-8 且表头固定；`gerber/*_gerber.zip` 与官方导出一致；批准方案在 `approval/` 中；旧发布包未被覆盖。

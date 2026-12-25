@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -24,8 +25,18 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def valid_timestamp(value: Any) -> bool:
+    if not isinstance(value, str) or 'T' not in value:
+        return False
+    try:
+        timestamp = value[:-1] + '+00:00' if value.endswith('Z') else value
+        return datetime.fromisoformat(timestamp).tzinfo is not None
+    except ValueError:
+        return False
+
+
 def load_json(path: str | os.PathLike[str]) -> Any:
-    with open(path, "r", encoding="utf-8") as fh:
+    with open(path, "r", encoding="utf-8-sig") as fh:
         return json.load(fh)
 
 
@@ -131,43 +142,80 @@ def unwrap_export(raw: Any) -> dict[str, Any]:
     """Accept either a raw invoke envelope or an already-unwrapped export value."""
     if not isinstance(raw, dict):
         raise DFMError("Manufacturing export must be a JSON object.")
+    if 'ok' in raw and raw['ok'] is not True:
+        raise DFMError('Manufacturing export invocation failed.')
     if "ok" in raw and "value" in raw and "components" not in raw:
         raw = extract_cli_value(raw)
     if not isinstance(raw, dict) or not isinstance(raw.get("components"), list):
         raise DFMError("Manufacturing export is missing a components list. Run export_manufacturing.js first.")
+    for key in ('project', 'board', 'pcb'):
+        if key in raw and not isinstance(raw[key], dict):
+            raise DFMError(f'Invalid {key} identity record.')
+        if not isinstance(raw.get(key, {}).get('uuid', ''), str):
+            raise DFMError(f'Invalid {key} UUID.')
+    if not isinstance(raw.get('pcbUuid', ''), str):
+        raise DFMError('Invalid pcbUuid.')
     return raw
+
+
+def export_identity(export: dict[str, Any]) -> tuple[dict[str, str], list[str], list[str]]:
+    """Return identifiers, missing required links and contradictory links separately."""
+    board, pcb = export.get('board', {}), export.get('pcb', {})
+    identity = {
+        'projectUuid': export.get('project', {}).get('uuid', ''),
+        'boardUuid': board.get('uuid', ''),
+        'pcbUuid': pcb.get('uuid') or export.get('pcbUuid', ''),
+    }
+    missing, conflicts = [], []
+    for field, value, key in [('board.pcbUuid', board.get('pcbUuid'), 'pcbUuid'),
+                              ('pcb.parentProjectUuid', pcb.get('parentProjectUuid'), 'projectUuid')]:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            missing.append(field)
+        elif value != identity[key]:
+            conflicts.append(field)
+    if export.get('pcbUuid') and export['pcbUuid'] != identity['pcbUuid']:
+        conflicts.append('pcbUuid')
+    return identity, missing, conflicts
 
 
 def normalize_export_components(export_value: dict[str, Any]) -> list[dict[str, Any]]:
     """Clean component records while preserving the exact exported placement data."""
+    def measurement(value):
+        if isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
+
     out: list[dict[str, Any]] = []
     for raw in export_value.get("components") or []:
-        if not isinstance(raw, dict):
-            continue
+        if not isinstance(raw, dict) or type(raw.get('addIntoBom')) is not bool:
+            raise DFMError('Invalid component record or missing boolean addIntoBom.')
         ref = str(raw.get("ref") or "").strip()
+        name = str(raw.get('name') or '').strip()
+        props = raw.get('otherProperty')
+        if name == '={Value}' and isinstance(props, dict):
+            value = props.get('Value')
+            if type(value) in (str, int, float) and str(value).strip():
+                name = str(value).strip()
+        elif name == '={Manufacturer Part}' and str(raw.get('manufacturerId') or '').strip():
+            name = str(raw['manufacturerId']).strip()
         layer = str(raw.get("layer") or "").strip().lower()
-        if layer not in ("top", "bottom"):
+        if not layer:
             layer_id = raw.get("layerId")
-            layer = "top" if layer_id == 1 else "bottom" if layer_id == 2 else f"layer-{layer_id}"
-        try:
-            x = float(raw.get("xMm"))
-            y = float(raw.get("yMm"))
-        except (TypeError, ValueError):
-            x = y = None
-        try:
-            rotation = float(raw.get("rotation", 0.0))
-        except (TypeError, ValueError):
-            rotation = 0.0
+            layer = {1: 'top', 2: 'bottom'}.get(layer_id, '') if type(layer_id) is int else ''
         out.append(
             {
                 "ref": ref,
-                "name": str(raw.get("name") or "").strip(),
+                "name": name,
                 "footprint": str(raw.get("footprint") or "").strip(),
                 "layerId": raw.get("layerId"),
                 "layer": layer,
-                "xMm": x,
-                "yMm": y,
-                "rotation": rotation,
+                "xMm": measurement(raw.get('xMm')),
+                "yMm": measurement(raw.get('yMm')),
+                "rotation": measurement(raw.get('rotation')),
                 "supplier": str(raw.get("supplier") or "").strip(),
                 "supplierId": str(raw.get("supplierId") or "").strip().upper(),
                 "manufacturer": str(raw.get("manufacturer") or "").strip(),
@@ -228,7 +276,6 @@ def run_lceda(
         proc = subprocess.run(
             cmd,
             env=env,
-            text=True,
             capture_output=True,
             timeout=max(5.0, timeout_ms / 1000.0 + 15.0),
             check=False,
@@ -237,12 +284,18 @@ def run_lceda(
         raise DFMError(
             "LCEDA-Pro invoke timed out. Do not assume it failed; inspect the live document before retrying."
         ) from exc
-    if proc.returncode != 0 and not proc.stdout.strip():
-        raise DFMError(f"LCEDA-Pro invoke exited {proc.returncode}: {proc.stderr.strip()[:600]}")
+    # Decode after capture: Windows pipe readers otherwise use the active ANSI code page.
+    stderr = proc.stderr.decode('utf-8', errors='replace').strip()
     try:
-        envelope = _parse_json_stdout(proc.stdout)
+        stdout = proc.stdout.decode('utf-8-sig')
+    except UnicodeDecodeError as exc:
+        raise DFMError('LCEDA-Pro returned invalid UTF-8; discard the capture.') from exc
+    if proc.returncode != 0 and not stdout.strip():
+        raise DFMError(f"LCEDA-Pro invoke exited {proc.returncode}: {stderr[:600]}")
+    try:
+        envelope = _parse_json_stdout(stdout)
     except DFMError:
-        detail = (proc.stderr or proc.stdout or "").strip()[:600]
+        detail = (stderr or stdout).strip()[:600]
         raise DFMError(f"LCEDA-Pro invoke failed (exit {proc.returncode}): {detail}")
     return extract_cli_value(envelope)
 

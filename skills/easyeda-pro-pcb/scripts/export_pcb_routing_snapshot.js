@@ -1,14 +1,17 @@
 /**
  * Read-only JLCEDA Pro (V4.1.x) PCB Routing & Craftsmanship Snapshot Exporter.
  *
- * Exports all copper tracks, vias, component/mounting pads, pours, poured regions,
- * board cutouts, mask openings, keepouts, live DRC rule parameters, and ratline/DRC
- * status in MILLIMETERS (mm) for offline auditing by `audit_routing_quality.py`.
+ * Exports straight copper tracks, vias, component/mounting pads, pour bounds, native poured paths,
+ * board cutouts, mask openings, keepouts, live DRC rule parameters and ratlines
+ * in mm except native poured paths and strokes. Run verify_pcb.js separately for DRC.
  *
  * Does NOT modify, rebuild, or save the active PCB.
  */
 const MIL_TO_MM = 0.0254;
-const r3 = (v) => Number((v * MIL_TO_MM).toFixed(3));
+const r3 = (v) => {
+  if (!Number.isFinite(v)) throw new Error('Missing PCB coordinate or dimension');
+  return Number((v * MIL_TO_MM).toFixed(3));
+};
 const r3mm = (v) => (typeof v === 'number' && Number.isFinite(v) ? Number(v.toFixed(3)) : null);
 
 function polyBBoxMm(polyObj) {
@@ -65,35 +68,45 @@ function polyBBoxMm(polyObj) {
 }
 
 const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
-if (doc?.documentType !== 3) {
+if (doc?.documentType !== 3 || !doc.uuid || !doc.parentProjectUuid) {
   throw new Error('Activate the target PCB before exporting routing snapshot');
 }
 
 const layersRaw = await eda.pcb_Layer.getAllLayers();
-const copperLayers = layersRaw
-  .filter((l) => l.type === 'SIGNAL' || l.type === 'PLANE' || [1, 2, 15, 16, 17, 18, 19, 20].includes(l.id))
-  .filter((l) => l.layerStatus === 1 || [1, 2].includes(l.id))
-  .map((l) => ({ id: l.id, name: l.name, type: l.type, status: l.layerStatus }));
+const stackup = await eda.pcb_Layer.getStackup();
+const copperLayers = stackup?.layers?.filter(l => String(l.kind).toLowerCase() === 'copper').map(l => {
+  const layer = layersRaw.find(item => item.id === l.layerId);
+  if (!Number.isInteger(l.layerId) || !layer) throw new Error('Cannot match stackup copper layer to PCB layer');
+  return { id: layer.id, name: layer.name, type: layer.type, status: layer.layerStatus };
+});
+if (!copperLayers?.length) throw new Error('Cannot determine copper layers from the active PCB stackup');
 const copperLayerIds = new Set(copperLayers.map((l) => l.id));
+if (copperLayerIds.size !== copperLayers.length) throw new Error('Duplicate copper layer in PCB stackup');
 
 // 1. Live DRC rules & net classes
 const ruleCfg = await eda.pcb_Drc.getCurrentRuleConfiguration();
-const netClassesRaw = await eda.pcb_Drc.getAllNetClasses?.() || [];
-const trackRules = {};
+const netClassesRaw = await eda.pcb_Drc.getAllNetClasses();
+const evidenceGaps = new Set();
+const trackRules = Object.create(null);
+function dimension(rule, value) {
+  if (!Number.isFinite(value)) return null;
+  return rule.unit === 'mm' ? r3mm(value) : rule.unit === 'mil' ? r3(value) : null;
+}
 for (const [name, r] of Object.entries(ruleCfg?.config?.Physics?.Track || {})) {
-  const d = r?.form?.data?.['1'] || {};
+  const data = r?.form?.data || {};
+  const d = r?.form?.status === 1 && Object.keys(data).length === 1 ? data['1'] || {} : {};
   trackRules[name] = {
     isDefault: Boolean(r?.isSetDefault),
-    minMm: r3mm(d.minValue),
-    defaultMm: r3mm(d.defaultValue),
-    maxMm: r3mm(d.maxValue),
+    minMm: dimension(r, d.minValue),
+    defaultMm: dimension(r, d.defaultValue),
+    maxMm: dimension(r, d.maxValue),
   };
 }
-const spacingRules = {};
+const spacingRules = Object.create(null);
 for (const [name, r] of Object.entries(ruleCfg?.config?.Spacing?.['Safe Spacing'] || {})) {
   const t = r?.tables?.['1']?.content;
   // Lower-triangular matrix: t[row][col] with row >= col
-  const cell = (a, b) => r3mm(t?.[Math.max(a, b)]?.[Math.min(a, b)]);
+  const cell = (a, b) => dimension(r, t?.[Math.max(a, b)]?.[Math.min(a, b)]);
   spacingRules[name] = {
     isDefault: Boolean(r?.isSetDefault),
     trackTrackMm: cell(0, 0),
@@ -106,30 +119,71 @@ for (const [name, r] of Object.entries(ruleCfg?.config?.Spacing?.['Safe Spacing'
     viaViaMm: cell(1, 1),
   };
 }
-const viaRuleForm = ruleCfg?.config?.Physics?.['Via Size']?.viaSize?.form || {};
-const otherSpacingForm = ruleCfg?.config?.Spacing?.['Other Spacing']?.otherClearance?.form || {};
+const viaRules = Object.create(null);
+for (const [name, rule] of Object.entries(ruleCfg?.config?.Physics?.['Via Size'] || {})) {
+  const limits = { isDefault: rule.isSetDefault === true };
+  for (const [key, field] of [['drill', 'viaInnerdiameter'], ['dia', 'viaOuterdiameter']]) {
+    for (const bound of ['Min', 'Default', 'Max']) {
+      limits[key + bound + 'Mm'] = dimension(rule, rule.form?.[field + bound]);
+    }
+  }
+  viaRules[name] = limits;
+}
+const otherSpacing = ruleCfg?.config?.Spacing?.['Other Spacing']?.otherClearance;
 
-// Map net -> rule names from eda.pcb_Drc.getNetRules() (handles netClass & sub entries)
-const netClassRuleMap = {};
-const netToClass = {};
-const netClassMembers = {};
+// Resolve unambiguous class assignments only. Leave override precedence to native DRC.
+const netClassRuleMap = Object.create(null);
+const netToClass = Object.create(null);
+const netClassMembers = Object.create(null);
+const netRules = Object.create(null);
 for (const nc of netClassesRaw) {
   const cname = nc.name || nc.netClassName;
-  const nets = nc.nets || [];
+  const nets = nc.nets;
+  if (!cname || !Array.isArray(nets)) {
+    evidenceGaps.add('Invalid net class name or membership list');
+    continue;
+  }
   if (cname) {
+    if (netClassMembers[cname]) evidenceGaps.add(`Duplicate class ${cname}`);
     netClassMembers[cname] = nets;
-    for (const n of nets) netToClass[n] = cname;
+    for (const n of nets) {
+      if (typeof n !== 'string' || !n) { evidenceGaps.add(`Invalid member of class ${cname}`); continue; }
+      if (netToClass[n]) evidenceGaps.add(`Duplicate membership for ${n}`);
+      netToClass[n] = cname;
+    }
   }
 }
-const liveNetRules = (await eda.pcb_Drc.getNetRules?.()) || [];
-for (const nr of liveNetRules) {
-  if (nr?.type === 'netClass' && nr?.name) {
-    netClassRuleMap[nr.name] = {
-      Track: nr.Track || 'default',
-      'Safe Spacing': nr['Safe Spacing'] || 'default',
-      'Via Size': nr['Via Size'] || 'default',
-    };
+const categories = { Track: trackRules, 'Via Size': viaRules, 'Safe Spacing': spacingRules };
+function assignments(row, parent = {}) {
+  const result = {};
+  for (const [key, catalog] of Object.entries(categories)) {
+    const value = row[key] ?? parent[key] ?? 'default';
+    const conflict = parent[key] != null && parent[key] !== value;
+    if (conflict) evidenceGaps.add(`Conflicting ${key} for ${row.name}: ${parent[key]} / ${value}`);
+    if (typeof value !== 'string' || (value !== 'default' && !catalog[value])) evidenceGaps.add(`Unknown ${key} for ${row.name}: ${value}`);
+    result[key] = conflict ? null : value;
   }
+  return result;
+}
+function addNet(row, parent) {
+  if (row?.type !== 'net' || typeof row.name !== 'string' || !row.name.trim() || row.sub != null) {
+    evidenceGaps.add('Invalid net rule entry');
+    return;
+  }
+  if (netRules[row.name] || netToClass[row.name] !== parent?.name) evidenceGaps.add(`Inconsistent rule membership for ${row.name}`);
+  netRules[row.name] = { ...assignments(row, parent), source: parent ? 'sub' : 'net' };
+}
+for (const row of await eda.pcb_Drc.getNetRules()) {
+  if (row?.type !== 'netClass') { addNet(row); continue; }
+  if (!netClassMembers[row.name] || netClassRuleMap[row.name] || !Array.isArray(row.sub)) {
+    evidenceGaps.add(`Invalid or duplicate class rule: ${row.name}`);
+    continue;
+  }
+  netClassRuleMap[row.name] = assignments(row);
+  for (const child of row.sub) addNet(child, row);
+}
+for (const net of Object.keys(netToClass)) {
+  if (!netRules[net]) evidenceGaps.add(`Missing class member rule for ${net}`);
 }
 
 // 2. Copper tracks
@@ -164,6 +218,19 @@ const vias = allVias.map((v) => ({
 
 // 4. Component pads & standalone pads
 const comps = await eda.pcb_PrimitiveComponent.getAll();
+function drillFields(p) {
+  const hole = p.getState_Hole?.();
+  if (!hole) return { holeMm: 0 };
+  const angle = p.getState_Rotation?.(), local = p.getState_HoleRotation?.();
+  return {
+    holeRawMil: hole, holeType: hole[0] || 'UNKNOWN',
+    holeMm: Number.isFinite(hole[1]) ? r3(hole[1]) : null,
+    slotLengthMm: hole[0] === 'SLOT' && Number.isFinite(hole[2]) ? r3(hole[2]) : null,
+    holeAngleDeg: [angle, local].every(Number.isFinite) ? angle + local : null,
+    holeOffsetMil: [p.getState_HoleOffsetX?.(), p.getState_HoleOffsetY?.()],
+    plated: p.getState_Metallization?.(),
+  };
+}
 const pads = [];
 const components = [];
 const compPadIds = new Set();
@@ -185,15 +252,11 @@ for (const c of comps) {
     const pid = p.getState_PrimitiveId();
     compPadIds.add(pid);
     const bbox = await eda.pcb_Primitive.getPrimitivesBBox([pid]);
+    if (!bbox) throw new Error('Cannot measure component pad bounds');
     const px = r3(p.getState_X());
     const py = r3(p.getState_Y());
-    const minX = bbox ? r3(bbox.minX) : Number((px - 0.4).toFixed(3));
-    const maxX = bbox ? r3(bbox.maxX) : Number((px + 0.4).toFixed(3));
-    const minY = bbox ? r3(bbox.minY) : Number((py - 0.4).toFixed(3));
-    const maxY = bbox ? r3(bbox.maxY) : Number((py + 0.4).toFixed(3));
-    const hole = p.getState_Hole?.();
-    // getAllPinsByPrimitiveId returns hole[1] in 10-mil units (unlike standalone pcb_PrimitivePad.getAll() which returns 1-mil units)
-    const holeMm = Array.isArray(hole) && typeof hole[1] === 'number' ? r3(hole[1] * 10) : 0;
+    const minX = r3(bbox.minX), maxX = r3(bbox.maxX);
+    const minY = r3(bbox.minY), maxY = r3(bbox.maxY);
     pads.push({
       id: pid,
       desig,
@@ -207,7 +270,7 @@ for (const c of comps) {
       maxX,
       minY,
       maxY,
-      holeMm,
+      ...drillFields(p),
       compRot,
     });
   }
@@ -217,10 +280,9 @@ for (const p of standalonePadsRaw) {
   const pid = p.getState_PrimitiveId();
   if (compPadIds.has(pid)) continue;
   const bbox = await eda.pcb_Primitive.getPrimitivesBBox([pid]);
+  if (!bbox) throw new Error('Cannot measure standalone pad bounds');
   const px = r3(p.getState_X());
   const py = r3(p.getState_Y());
-  const hole = p.getState_Hole?.();
-  const holeMm = Array.isArray(hole) && typeof hole[1] === 'number' ? r3(hole[1]) : 0;
   pads.push({
     id: pid,
     desig: 'STANDALONE',
@@ -230,11 +292,9 @@ for (const p of standalonePadsRaw) {
     isTh: p.getState_Layer() === 12,
     x: px,
     y: py,
-    minX: bbox ? r3(bbox.minX) : px,
-    maxX: bbox ? r3(bbox.maxX) : px,
-    minY: bbox ? r3(bbox.minY) : py,
-    maxY: bbox ? r3(bbox.maxY) : py,
-    holeMm,
+    minX: r3(bbox.minX), maxX: r3(bbox.maxX),
+    minY: r3(bbox.minY), maxY: r3(bbox.maxY),
+    ...drillFields(p),
     compRot: 0,
   });
 }
@@ -284,6 +344,13 @@ for (const p of poursRaw) {
 }
 const pouredRaw = await eda.pcb_PrimitivePoured.getAll();
 const pouredCount = pouredRaw.length;
+// Preserve native coordinates; their scale and axis must be calibrated independently.
+const poured = pouredRaw.map(p => ({
+  id: p.getState_PrimitiveId(), pourId: p.getState_PourPrimitiveId(), layer: p.getState_Layer(),
+  fills: p.getState_PourFills?.()?.map(f => ({
+    fill: f.fill, lineWidth: f.lineWidth, paths: f.path?.getSourceStrictComplex?.() ?? null,
+  })) ?? null,
+}));
 
 const regionsRaw = await eda.pcb_PrimitiveRegion.getAll();
 const keepouts = regionsRaw.map((rg) => ({
@@ -295,7 +362,14 @@ const keepouts = regionsRaw.map((rg) => ({
 }));
 
 // 6. Ratlines summary
+const calculation = await eda.pcb_Document.getCalculatingRatlineStatus();
 const rl = await eda.pcb_Document.getRatlines({ limit: 200 });
+const sampleCount = Array.isArray(rl?.items) ? rl.items.length : null;
+const count = rl?.total ?? (rl?.hasMore === false ? sampleCount : null);
+const after = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+if (after?.uuid !== doc.uuid || after.parentProjectUuid !== doc.parentProjectUuid) {
+  throw new Error('Active PCB changed during snapshot; discard results');
+}
 
 return {
   meta: {
@@ -309,19 +383,18 @@ return {
     pourCount: pours.length,
     pouredCount,
     copperFillCount: copperFills.length,
-    ratlineTotal: rl?.total ?? (rl?.items?.length || 0),
+    exportedAt: new Date().toISOString(),
+    ratlineTotal: count,
+    ratlines: { calculation, hasMore: rl?.hasMore ?? null, sampleCount },
   },
   rules: {
+    evidenceGaps: [...evidenceGaps],
     trackRules,
     spacingRules,
-    viaSize: {
-      drillMinMm: r3mm(viaRuleForm.viaInnerdiameterMin),
-      drillDefaultMm: r3mm(viaRuleForm.viaInnerdiameterDefault),
-      diaMinMm: r3mm(viaRuleForm.viaOuterdiameterMin),
-      diaDefaultMm: r3mm(viaRuleForm.viaOuterdiameterDefault),
-    },
+    viaRules,
+    netRules,
     otherSpacing: {
-      hole2HoleMm: r3mm(otherSpacingForm.hole2Hole),
+      hole2HoleMm: dimension(otherSpacing, otherSpacing?.form?.hole2Hole),
     },
     netClassMembers,
     netToClass,
@@ -332,6 +405,7 @@ return {
   maskOpenings,
   copperFills,
   pours,
+  poured,
   keepouts,
   components,
   pads,

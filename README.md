@@ -1,39 +1,38 @@
 # easyeda-pro-skills
 
-> **AI Agent Skills for EasyEDA Pro / JLCEDA Pro (嘉立创 EDA 专业版)** — End-to-end schematic & PCB engineering workflows, real-time LCSC/JLCPCB SMT part sourcing, programmatic layout & routing helpers, native title-block LOGO replacement, automated DRC/netlist/geometry quality gates, and visual aesthetics standards.
+**English** · [简体中文](./README.zh-CN.md)
+
+AI agent skills for **EasyEDA Pro / JLCEDA Pro V4.x**. Design schematics, lay out and route PCBs, compare LCSC parts and assembly costs, and verify manufacturing files before release.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![EasyEDA Pro](https://img.shields.io/badge/EasyEDA_Pro-V4.x-0ea5e9.svg)](https://pro.lceda.cn/)
-[![Agent Skills](https://img.shields.io/badge/Agent_Skills-Compatible-22c55e.svg)](#quick-installation)
+[![Agent Skills](https://img.shields.io/badge/Agent_Skills-Compatible-22c55e.svg)](#installation)
 
 ---
 
-## ✨ Overview / 项目简介
+## ✨ Overview
 
-`easyeda-pro-skills` is an open-source collection of **AI Agent Skills** engineered for **EasyEDA Pro / JLCEDA Pro (嘉立创 EDA 专业版 V4.x)**, natively compatible with **Antigravity, Codex, Claude Code, Cursor**, and any standard `.agents/skills/` workflow.
+Use these open-source skills with **Antigravity, Codex, Claude Code, Cursor**, or another agent that supports `.agents/skills/`.
 
-`easyeda-pro-skills` 是一套面向 **EasyEDA Pro / 嘉立创 EDA 专业版（V4.x）** 的开源 AI Agent 技能合集，兼容 **Antigravity、Codex、Claude Code、Cursor** 及标准 `.agents/skills/` 生态。
+Choose the skill by task. Keep the project, board, revision and evidence together across all three workflows. A read-only audit ends with findings. Any change requires authorization for its scope.
 
-By combining international schematic drafting standards (**IEC 61082 / IEEE 315 / IPC-2612 / ASME Y14.15**), empirically verified EasyEDA Pro CLI/API workarounds, reusable builder helpers, and strict automated quality gates, it enables AI agents to produce production-ready schematics with:
+1. **Schematic → PCB:** Hand off the Protel2 netlist, BOM, pin assignments, intentional no-connects (NC), datasheets and key constraints for the same revision. Capture a baseline before visual edits. Electrical or part changes require explicit approval.
+2. **PCB → Manufacturing:** Review mechanical constraints, stackup, rules for all nets, placement, actual copper, DRC, ratlines and netlist. Record the revision and outstanding checks. Confirm the board is saved before exporting its native BOM, pick-and-place file (CPL) and Gerbers.
+3. **Part substitution → Design verification:** Present the plan for approval. Apply approved changes in the schematic, check PCB footprints, pads and assembly orientation, then capture and verify again. Quotes, diagnostics and read-only reviews leave the design unchanged.
 
-- **True `0 Error / 0 Warning` DRC** (including official No-Connect `×` flags on every unused pin)
-- **100% Official LCSC SMT In-Stock Parts** (Basic Parts & `0402` prioritized, verified via live LCSC API)
-- **Zero-Defect Geometry** (`0` single-pin nets, `0` component-body wire crossings, `0` module-box overlaps, `0` cramped parallel wires)
-- **Engineering-Grade Visual Layout** (grid-aligned module boxes, theme-adaptive default colors, endpoint-anchored & column-aligned labels, zero-wire bypass caps, sideways ground flags)
-- **Multi-Sheet Architecture Front Matter** (non-electrical Sheet Index, Revision History, System Block Diagram & Power Tree with `0` DRC / `0` BOM pollution)
-- **Smart Metadata & Native Title-Block Branding** (auto-matches EDA/OS language, auto-populates drawer from active EDA account or hostname, and **natively replaces** the title block's built-in logo inside the `Sheet-Symbol` with your transparent PNG — zero overlay, zero stretching, zero white patch)
+Automated checks cover the available export data. Review visuals and process suitability separately, arrange independent review where required, and run a current DFM check before ordering. Simulation requires explicit approval and is skipped by default.
 
 ---
 
-## 🧭 Skill Maintenance Rule / 技能维护原则（禁止项目特化）
+## 🧭 Keeping skills reusable
 
-All skill content must remain **generic and reusable across projects**. Do **not** write current or historical test-project specific identifiers into `skills/**` — including project/board/PCB UUIDs, project or product names, project-only net/bus/rule-class/custom-layer names, exact project coordinates/regions, project-bound designator/part examples, or scratch paths/results. Use neutral placeholders (`U1`, `R1`, `J1`, `VIN`, `VOUT`, `SIG_A`, `CLK`, `AGND`, `DGND`, `电源层`, `地层`, `[x1..x2, y1..y2]`, etc.) and keep project-specific configuration in `--spec`/parameters/input files. Script defaults must be generic; platform/EDA built-in constants and public industry/fabrication references are allowed.
+Keep `skills/**` reusable across projects. Use neutral examples such as `U1`, `R1`, `VIN` and `SIG_A`. Keep real project identifiers, names, net and layer names, coordinates, part numbers, temporary paths and results in the project. Pass custom constraints through `--spec`, parameters or input files. Script defaults must be generic. Platform constants and public fabrication standards are welcome.
 
-技能与脚本必须保持**项目无关、可复用**，禁止把当前或历史测试项目的 UUID、板名/项目名、专属网络名/规则类名/层名、精确坐标窗口、绑定项目的位号/器件示例或临时路径/结果写入 `skills/**`。项目专属内容应留在项目工程或通过 `--spec`/参数/输入文件注入；脚本默认值必须通用。完整维护要求与修改前检查流程见 [AGENTS.md](./AGENTS.md)。
+See [AGENTS.md](./AGENTS.md) for the maintenance rules and validation checklist.
 
 ---
 
-## 📸 Showcase / 实测作品展示（UVLED Driver 4-Sheet Reference Design）
+## 📸 Showcase: Four-sheet UVLED driver
 
 All 4 sheets below were generated, routed, audited, and exported end-to-end in **EasyEDA Pro V4.x** using `easyeda-pro-schematic` (**167 official LCSC SMT in-stock instances · 67 unique LCSC part numbers · 98.5% 0402 passives · 15 grid-aligned module boxes · `0 Error / 0 Warning` DRC · `0` single-pin nets · `0` body crossings · `0` box overlaps**):
 
@@ -43,9 +42,9 @@ All 4 sheets below were generated, routed, audited, and exported end-to-end in *
 | **Page 3/4 — `02_Ref_DAC_ADC` (Dual Ref · Dual 16-bit DAC · 24-bit ADC)** | **Page 4/4 — `03_MCU_USB_RS485` (ESP32-S3 · USB-C · RS485)** |
 | [![02_Ref_DAC_ADC](./assets/examples/uvled-driver/02_Ref_DAC_ADC.png)](./assets/examples/uvled-driver/02_Ref_DAC_ADC.png) | [![03_MCU_USB_RS485](./assets/examples/uvled-driver/03_MCU_USB_RS485.png)](./assets/examples/uvled-driver/03_MCU_USB_RS485.png) |
 
-> Click any schematic preview above to view the full-resolution official vector PNG export (`1676 × 1191`).
+> Click any schematic preview above to view the full-resolution official PNG export (`1676 × 1191`).
 
-### Native Title-Block LOGO Replacement Detail (Zero Overlay · Zero Stretching · Alpha Preserved)
+### Native title block logo replacement
 
 The `replaceTitleBlockLogo()` helper natively replaces EasyEDA Pro's built-in title-block logo inside the `Sheet-Symbol` itself (**0 floating overlay objects**, transparent PNG preserved directly over the canvas grid, exact natural aspect ratio centered with inner margin, and active account author name auto-filled):
 
@@ -53,27 +52,30 @@ The `replaceTitleBlockLogo()` helper natively replaces EasyEDA Pro's built-in ti
 
 ---
 
-## 📦 Skills & Roadmap / 技能清单与路线图
+## 📦 Available skills
 
-| Skill | Status | Highlights / 核心能力 |
+| Skill | Status | Highlights |
 | :--- | :---: | :--- |
-| [`easyeda-pro-schematic`](./skills/easyeda-pro-schematic/SKILL.md) | ✅ Ready | 8-stage schematic design workflow with visually confirmed change intent (interactive HTML/SVG or image) and execution approval · minimum-change drawing revisions · engineering and visual checks · multi-sheet Index & Block Diagram helpers · real-time LCSC SMT stock audit · native `replaceTitleBlockLogo()` & auto-aspect `placeLogo()` · DRC/netlist/geometry/PNG checks · independent reviewer subagent |
-| [`easyeda-pro-pcb`](./skills/easyeda-pro-pcb/SKILL.md) | 🧪 Preview | Drawing-first board outline and mounting · official footprints · layout, routing, pours and silkscreen · DRC, ratlines and Protel2 / flying-probe comparison |
-| [`easyeda-pro-bom-dfm`](./skills/easyeda-pro-bom-dfm/SKILL.md) | ✅ Ready | LCSC Basic-part substitution with explicit approval & locked-part guards · MOQ / stock-aware SMT feeder-change cost optimization · one-click BOM / CPL / Gerber / DRC / approved-plan verification · immutable release packaging with manifest & SHA-256 |
+| [`easyeda-pro-schematic`](./skills/easyeda-pro-schematic/SKILL.md) | ✅ Ready | Read-only export · visual preview and baseline comparison · circuit design · optional LCSC stock and simulation · DRC, geometry and PNG checks |
+| [`easyeda-pro-pcb`](./skills/easyeda-pro-pcb/SKILL.md) | 🧪 Preview | Read-only review · scoped edits · board design · stackup and routing rules · DRC, ratlines, topology and routing geometry |
+| [`easyeda-pro-bom-dfm`](./skills/easyeda-pro-bom-dfm/SKILL.md) | ✅ Ready | Basic-part substitution and feeder costs · approval records · manufacturing diagnostics · release verification, manifest and checksums |
 
 ---
 
-## 🗂️ Repository Structure / 目录结构
+## 🗂️ Repository structure
 
 ```text
 easyeda-pro-skills/
 ├── README.md
+├── README.zh-CN.md                               # Simplified Chinese guide
+├── AGENTS.md                                    # Maintenance rules
+├── tests/                                       # Offline design checks and simulated EDA exports
 ├── LICENSE
 ├── .gitignore
 ├── install.sh                                   # One-click global installer for Antigravity / Codex / Claude Code / .agents
 ├── assets/
 │   └── examples/
-│       └── uvled-driver/                        # 4-sheet UVLED Driver official vector PNG showcase
+│       └── uvled-driver/                        # 4-sheet UVLED Driver official PNG showcase
 │           ├── 00_Index_BlockDiagram.png
 │           ├── 01_Power_CC_CV.png
 │           ├── 02_Ref_DAC_ADC.png
@@ -83,13 +85,15 @@ easyeda-pro-skills/
     ├── easyeda-pro-schematic/
     │   ├── SKILL.md                             # Connection and 8-stage schematic workflow
     │   ├── references/
-    │   │   ├── change_preview_and_confirmation.md # Image-based target preview and execution approval gate
+    │   │   ├── change_preview_and_confirmation.md # Visual preview and execution approval
+    │   │   ├── simulation_verification.md        # Opt-in simulation and evidence
     │   │   ├── rules_and_aesthetics.md          # Engineering, visual rules and delivery checklist
     │   │   ├── independent_review.md            # Read-only reviewer brief and verdict criteria
     │   │   └── easyeda_pro_api_pitfalls.md      # Empirically verified EasyEDA Pro CLI/API pitfalls & enums
     │   └── scripts/
     │       ├── easyeda_common_helpers.js        # Reusable schematic builder helpers (bypassCap, gndSide, netLbl, markNoConnect, drawTable, drawBlockNode, placeLogo, replaceTitleBlockLogo)
     │       ├── verify_and_export.js             # Project-agnostic DRC, netlist, BOM, geometry scan & official PNG ZIP exporter
+    │       ├── run_spice_baseline.py            # Opt-in ngspice RC calibration and independent tolerance corners
     │       └── audit_schematic.py               # Automated Quality Gate auditor (DRC / netlist / body-cross / parallel / LCSC stock)
     ├── easyeda-pro-pcb/
     │   ├── SKILL.md                             # General PCB layout and review workflow
@@ -100,6 +104,11 @@ easyeda-pro-skills/
     │   │   ├── impedance_sources.md             # Standard/version register and applicability for interface impedance targets
     │   │   ├── high_speed_layout_practices.md   # Guard traces, return vias, differential symmetry, stubs and RF layout options
     │   │   ├── functional_layout.md             # Functional clustering, routing channels, critical-path placement and layer direction
+    │   │   ├── component_underbody_keepout.md   # Body clearances
+    │   │   ├── routing_rules_and_craftsmanship.md # Routing checks and optional spec
+    │   │   ├── stitching_vias_and_thermal.md    # Ground, return and thermal vias
+    │   │   ├── silkscreen_rules.md              # Assembly and polarity markings
+    │   │   ├── independent_pcb_review.md        # Independent review criteria
     │   │   ├── layout_preview_and_confirmation.md # Visual layout-strategy review gate before placement commits or routing
     │   │   ├── simulation_and_si_workflow.md    # Built-in SPICE limits, PCB constraint checks and external post-layout SI workflow
     │   │   ├── simulation_tool_installation.md  # Open-source/free tool selection, installation and Gerber-based SI setup
@@ -110,7 +119,11 @@ easyeda-pro-skills/
     │   └── scripts/
     │       ├── easyeda_pcb_helpers.js           # Millimeter layout helpers and command groups
     │       ├── verify_pcb.js                    # Active PCB DRC, ratlines, component pads and DFM availability
+    │       ├── export_pcb_routing_snapshot.js    # Read-only layer, rule and geometry capture
+    │       ├── audit_routing_quality.py          # Routing checks and evidence gaps
     │       ├── compare_pcb_nets.py              # Protel2, PCB and optional flying-probe comparison
+    │       ├── compare_drills.py                # Snapshot and through-drill reconciliation
+    │       ├── run_tem_baseline.py              # Opt-in two-mesh openEMS TEM calibration
     │       └── check_simulation_tools.sh        # Read-only check of local SPICE/openEMS simulation tool prerequisites
     └── easyeda-pro-bom-dfm/
         ├── SKILL.md                             # Substitution, feeder-change cost, verification and release workflow
@@ -131,9 +144,12 @@ easyeda-pro-skills/
 
 ---
 
-## 🚀 Quick Installation / 快速安装
+<a id="installation"></a>
+## 🚀 Installation
 
-### Option 1: One-Click Global Install (Recommended / 推荐，全项目通用)
+### Option 1: Global installation (recommended)
+
+**Back up local edits first.** `install.sh` replaces existing skill directories with the same names.
 
 ```bash
 git clone https://github.com/lingeasy886/easyeda-pro-skills.git
@@ -142,13 +158,15 @@ chmod +x install.sh
 ./install.sh
 ```
 
-`install.sh` copies `skills/*` into the standard global Agent skill directories:
+The installer also updates existing T3 Antigravity skill directories. Standard targets:
 - `~/.gemini/config/skills/` (Antigravity)
 - `~/.agents/skills/` (Standard Agent Skills directory)
 - `~/.codex/skills/` (Codex)
 - `~/.claude/skills/` (Claude Code)
 
-### Option 2: Per-Repository Install (Team Git Sharing / 团队项目内共享)
+### Option 2: Install in a team repository
+
+From the cloned repository, replace `/path/to/your-hardware-project` with your project path:
 
 ```bash
 mkdir -p /path/to/your-hardware-project/.agents/skills
@@ -157,50 +175,65 @@ cp -R skills/easyeda-pro-schematic skills/easyeda-pro-pcb skills/easyeda-pro-bom
 
 ---
 
-## 🛠️ Quick Usage / 使用示例
+## 🛠️ Usage examples
 
-### 1. Trigger via AI Agent Prompt
+### 1. Ask your AI agent
 
 Once installed, simply instruct your AI coding agent while your EasyEDA Pro project is open:
 
-- *"Design a precision buck + LDO power stage in my open EasyEDA Pro schematic using 100% LCSC Basic 0402 in-stock parts, grid-aligned module boxes, and verify 0 Error / 0 Warning DRC."*
-- *"在当前打开的嘉立创 EDA 工程中按规范精修原理图：消除导线穿器件本体、补全未使用引脚非连接标识、对齐分区框与网络标签，并导出官方高清 PNG 做全量门禁校验。"*
-- *"将我们团队的透明 LOGO（`eda/assets/logo.png`）原生替换进当前工程的标题栏图框，不要遮盖叠加也不要拉伸变形。"*
-- *"在嘉立创 EDA 专业版中布局当前 PCB。先查工程内的结构图，保留立创官方封装，按信号和回流路径安排接口，并核对制造层。"*
-- *"对当前工程做一次 SMT 降本评审：在保持参数不降级、锁定料不变的前提下优先 LCSC Basic 替代料，结合现有产线飞达状态和 MOQ 优化换线成本；先出可审阅方案，经我确认后再改，最后做 BOM / CPL / Gerber 一键核验和发布打包。"*
+- *"Design a buck + LDO power stage. Check ratings, dissipation and availability before selecting Basic parts. Report the DRC results."*
+- *"Polish the schematic layout only. Reroute wires that cross symbols and align section boxes and labels. Preserve component properties and NC states. Compare the netlist and BOM before and after, then inspect every exported sheet."*
+- *"Replace the logo inside the title block with our transparent logo (`eda/assets/logo.png`). Preserve its aspect ratio and avoid overlays."*
+- *"Lay out the active PCB in EasyEDA Pro. Review the mechanical drawing first, retain the official footprints, place connectors with signal and return paths in mind, and check the manufacturing layers."*
+- *"Review SMT costs. Prefer LCSC Basic alternatives while preserving ratings and locked parts. Account for loaded feeders and minimum order quantities. Show me the plan and wait for approval before making changes. Then verify the BOM, CPL and Gerbers and package the release."*
 
-### 2. Verify the active PCB / 核对当前 PCB
+### 2. Verify the active PCB
 
-Activate the intended PCB and rebuild any stale pours first. The checker reports the current state without importing, saving or changing the layout. Check `value.electricalChecksPassed` separately from the topology comparison.
+Set `LCEDA_PRO_CLI` to the executable and `SESSION` to the live session ID in the following Bash examples. Use a fresh working directory for evidence paths. Activate the intended PCB and keep it unchanged during collection. Report stale pours in a read-only review. Rebuild only during an authorized edit, then capture again.
 
 ```bash
-env -u ELECTRON_RUN_AS_NODE "/Applications/嘉立创EDA(专业版).app/Contents/MacOS/LCEDA-Pro" invoke \
-  --session <LIVE_SESSION_ID> --code-file skills/easyeda-pro-pcb/scripts/verify_pcb.js > /tmp/pcb-audit.json
-python3 skills/easyeda-pro-pcb/scripts/compare_pcb_nets.py board.net /tmp/pcb-audit.json
+pcb=skills/easyeda-pro-pcb/scripts
+env -u ELECTRON_RUN_AS_NODE "$LCEDA_PRO_CLI" invoke --session "$SESSION" --code-file "$pcb/verify_pcb.js" > pcb-audit.json
+python3 "$pcb/compare_pcb_nets.py" board.net pcb-audit.json
+env -u ELECTRON_RUN_AS_NODE "$LCEDA_PRO_CLI" invoke --session "$SESSION" --code-file "$pcb/export_pcb_routing_snapshot.js" > routing.json
+python3 "$pcb/audit_routing_quality.py" routing.json --out routing-report.json
 ```
 
-Use the JLCEDA Protel2 netlist from the same revision. For optional Gerber probe comparison, see the [PCB workflow](./skills/easyeda-pro-pcb/SKILL.md).
+Use the same revision's JLCEDA Protel2 netlist. Check `value.electricalChecksPassed`, topology and routing results separately. Add `--spec routing-spec.json` for [project constraints](./skills/easyeda-pro-pcb/references/routing_rules_and_craftsmanship.md#审计范围与配置). Missing rules or incomplete ratline evidence block the corresponding check. Inspect actual copper, isolation and assembly separately. See [independent review criteria](./skills/easyeda-pro-pcb/references/independent_pcb_review.md) for critical changes and full-board delivery.
 
-### 3. Run the Schematic Verification & Quality Gate
+### 3. Verify a schematic and compare revisions
 
 Open a page of the target schematic first. Repeat for each schematic in scope, using a fresh output directory each time.
 
 ```bash
-# 1. Run full DRC + Protel2 netlist + BOM + geometry scan + official vector PNG export (macOS example)
-env -u ELECTRON_RUN_AS_NODE "/Applications/嘉立创EDA(专业版).app/Contents/MacOS/LCEDA-Pro" invoke \
-  --session <LIVE_SESSION_ID> \
-  --code-file skills/easyeda-pro-schematic/scripts/verify_and_export.js > /tmp/verify.json
+sch=skills/easyeda-pro-schematic/scripts
+env -u ELECTRON_RUN_AS_NODE "$LCEDA_PRO_CLI" invoke --session "$SESSION" --code-file "$sch/verify_and_export.js" > before.json
+python3 "$sch/audit_schematic.py" before.json --out-dir before-review
 
-# 2. Unpack official PNGs / netlist and prepare review evidence (omit --check-lcsc to skip live stock)
-python3 skills/easyeda-pro-schematic/scripts/audit_schematic.py /tmp/verify.json \
-  --out-dir ./eda/exports/<revision>/<schematic> --check-lcsc
+# Only after an authorized visual edit, using the same exporter:
+env -u ELECTRON_RUN_AS_NODE "$LCEDA_PRO_CLI" invoke --session "$SESSION" --code-file "$sch/verify_and_export.js" > after.json
+python3 "$sch/audit_schematic.py" after.json --baseline before.json --out-dir after-review
 ```
 
-The commands run automated checks only. After visual inspection the design agent launches a separate, read-only [schematic reviewer](./skills/easyeda-pro-schematic/references/independent_review.md) with the requirements, `review-input.json`, netlists, BOM and official images. Only a `PASS` on the final revision completes review. Missing evidence or an unavailable reviewer leaves it incomplete.
+The exporter visits the active schematic's pages without saving. Without `--baseline`, `parity` is `null`. For visual edits compare identity, page order, component properties, BOM, pin/NC states, terminal groups and named networks. Inspect all official images, including unchanged sheets. Only a verified visual edit qualifies for the [Stage 8 exception](./skills/easyeda-pro-schematic/SKILL.md). New designs, electrical or BOM changes and explicit review requests require [independent review](./skills/easyeda-pro-schematic/references/independent_review.md).
+
+### 4. Manufacturing diagnostics and release
+
+Confirm the saved PCB revision and prepare a [manufacturing spec](./skills/easyeda-pro-bom-dfm/references/spec_and_candidates.md). Example without substitution:
+
+```bash
+dfm=skills/easyeda-pro-bom-dfm/scripts/bom_dfm.py
+python3 "$dfm" collect --session "$SESSION" --out-dir capture
+python3 "$dfm" verify capture/manufacturing.json --spec spec.json --out-dir diagnostic
+# Run only when preparing a formal release:
+python3 "$dfm" package capture/manufacturing.json --spec spec.json --out-dir release
+```
+
+`verify` is diagnostic. `package` and `release` run [formal checks](./skills/easyeda-pro-bom-dfm/references/manufacturing_checks.md) on the raw capture. For an approved substitution add `--approved-plan approved_plan.json` to both verification and packaging. Review warnings, production drawings and current inventory before ordering. Use a fresh directory and archive name for each release.
 
 ---
 
-## ✅ Built-In Automated Quality Gate / 自动化质量门禁
+## ✅ Automated schematic checks
 
 `audit_schematic.py` returns a non-zero exit status if a check fails:
 
@@ -211,16 +244,30 @@ The commands run automated checks only. After visual inspection the design agent
 | Protel2 Netlist Integrity | `0` single-pin nets |
 | Module Box Layout | `0` overlapping boxes |
 | Component & Flag Clearance | `0` overlapping component/flag bodies (incl. inside multi-pin ICs) |
-| NetLabel-to-IC Clearance | `0` NetLabel text boxes overlapping multi-pin IC/component bodies |
-| Wire-to-Body & Flag Clearance | `0` orthogonal wires crossing ANY component body or Power/GND flag |
-| Micro-Jog / Elbow Elimination | `0` tiny `<= 6u` micro-elbows between connected pins |
+| NetLabel-to-IC Clearance | No estimated horizontal label overlap with multi-pin bodies |
+| Wire-to-Body & Flag Clearance | No detected orthogonal body crossings or flag interference |
+| Micro-Jog / Elbow Elimination | No two-segment orthogonal elbows with both legs `<= 6.5u` on non-flag wires |
 | NetLabel Origin Standard | `0` center-anchored NetLabels (`alignMode` in `{4, 5, 6}`) |
-| Parallel Bus Spacing | `0` tight parallel wires (`spacing <= 5u`, `overlap >= 25u`) |
-| LCSC SMT Stock (`--check-lcsc`) | `100%` real LCSC `C` codes with `stockNumber > 0` |
+| Parallel Bus Spacing | No detected pairs with `0.5u < spacing <= 5.5u` and `overlap >= 25u` |
+| LCSC Stock (`--check-lcsc`) | Included BOM items have codes and positive reported stock; check build quantities separately |
+
+PNG checks cover file structure and CRC. Review image content, alignment and readability visually.
+
+### Offline regression tests
+
+```bash
+python3 -m unittest discover -s tests -q
+python3 -m unittest discover -s skills/easyeda-pro-bom-dfm/scripts/tests -q
+node --test tests/exporters.test.js
+```
+
+The JavaScript tests use simulated EDA APIs. Verify compatibility with the installed editor before relying on production exports.
+
+For a read-only PCB regression, capture the unchanged board twice and audit the second snapshot with `--repeat-of first.json`. Confirm the scale and Y direction of poured paths before checking reference layers. Run `bash skills/easyeda-pro-pcb/scripts/check_simulation_tools.sh spice` or replace `spice` with `si` to check external commands without starting a solver.
 
 ---
 
-## 🤝 Contributing / 参与贡献
+## 🤝 Contributing
 
 Issues and Pull Requests are very welcome! Areas we are actively expanding:
 - Windows / Linux CLI wrapper paths & EasyEDA Pro V4/V5 API compatibility notes;
