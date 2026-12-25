@@ -102,7 +102,8 @@ easyeda-pro-skills/
     │   │   ├── design_rules_workflow.md         # 整网规则、制造基线、阻抗计算与增量修改
     │   │   ├── impedance_calculation.md         # 信号分类、阻抗目标、候选方案及布线后检查
     │   │   ├── impedance_sources.md             # 接口阻抗标准、版本与适用范围
-    │   │   ├── high_speed_layout_practices.md   # 保护线、回流孔、差分对、支线与射频布局
+    │   │   ├── differential_and_length_matching.md # 差分布线、并行等长、对内与对间长度及延迟匹配
+    │   │   ├── high_speed_layout_practices.md   # 保护线、回流孔、C-PHY、支线与射频布局
     │   │   ├── functional_layout.md             # 功能分组、布线通道、关键路径与分层走向
     │   │   ├── component_underbody_keepout.md   # 器件本体下方的禁布与净距要求
     │   │   ├── routing_rules_and_craftsmanship.md # 布线检查与可选配置

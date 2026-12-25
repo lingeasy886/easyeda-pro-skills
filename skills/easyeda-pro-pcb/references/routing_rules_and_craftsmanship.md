@@ -40,7 +40,8 @@
    - 原因：小封装本体与板面间隙极小，底部走线会带来本体下耦合/串扰、助焊剂残留清洗困难、绝缘/漏电风险以及阻焊与装配可靠性问题；高阻/pA 模拟板尤其敏感。
    - 审计脚本必须输出 `trackUnderSmallPassiveCount`（≤0402 硬门禁，与 `components` 封装/层信息联查，目标为 `0`）和 `trackUnderMediumPassiveCount`（0603/0805 同面穿本体候选审查项，有空间必须消除）；发现后必须重布该段走线而非仅仅忽略 DRC（普通 DRC 不一定报此规则）。
    - **完整元件下方净空场景（隔离器件、高压继电器/连接器/保护件、pA 高阻/护环、晶振、RF/天线、功率电感/变压器、采样分流器、裸露焊盘/触点、大体积金属壳、紧固件、高热器件、开槽/分板线等）按 [元件下方净空与禁布规范](component_underbody_keepout.md) 执行**；须区分同层禁走线、全层 keepout 与允许阻焊覆盖铜皮的例外，并优先遵从器件手册/项目规则。
-6. **禁止局部来回乱绕/蛇形/回折（No Local Meander / Backtracking）**：
+6. **禁止无依据的局部蛇形与回折**：
+   - 有明确长度或延迟要求时，先按[差分布线与等长专项](differential_and_length_matching.md)核对补偿依据和前后读数。保留审计原始计数，逐处区分必要补偿与冗余绕行。
    - 走线应沿信号流单向简洁到达；**严禁在局部为凑长度、绕障碍或修改历史走线而留下来回折返、U 形回绕、相邻反向平行回流长线、无意义小环/口袋形绕行或先反方向出线再折回**。
    - 审计脚本必须检查 `localMeanderPairsCount`（同网同层反向平行且近距离重叠的回折线对）、`staircaseJogsCount`、`mergeableDoubleBendsCount` 及 `duplicateOverlappingTracksCount`；发现局部回绕应删除冗余绕行、重新拉直或换层/微调障碍物，不得用连续短折线“堆”出路径。正常绕障碍的单个必要大 45° 绕行可保留，但不得形成局部来回游走。
 7. **走线连续性与接头完整（严禁“断开感”/错位搭接/台阶/接头缩颈）**：
@@ -69,6 +70,7 @@
 ## 2. 总线成束、走廊规划与平行贴行（Bus Hugging & Corridor Discipline）
 
 1. **先建主干走廊、再连局部细枝，有空间时远离接插件焊盘**：
+   - **消除线头与贴边**：逐端检查焊盘、过孔、分支及同网铜的真实连接。清除伸出接点的无用途短尾、擦角搭接和重叠回折，优先从焊盘中心轴进入。保存重开后复核旧段未恢复。对任意异网焊盘、孔及板边，有余量时在不损害参考面、耦合和其他净空的条件下把线移向空旷侧，记录最窄铜边净距；制造下限不作常规目标。
    - 跨功能单元的多条并行信号（总线、同域控制组、隔离走廊通道）先统一规划集中走廊，保持**恒定线距**平行贴行（Hugging），视觉上形成整齐流畅的“河道”，禁止各自随意穿插。
    - **板边接插件周边留足富余间距**：绕行排针、接线端子、SMA 等通孔接插件底侧或外侧时，只要板边仍有开阔空间，走线应主动外移拉开与通孔焊盘边缘的间距（如 `≥ 1.0–1.5 mm`），避免贴着接插件大焊盘边缘擦边走线，同时提升手工焊接安全性与美观度。
    - 并行线同步 45° 转弯时，外侧线须按几何关系错开弯折起点（等法向间距错位），确保 45° 斜线段之间的法向净距与直线段完全一致，杜绝“直线够宽、斜段挤死”的间距塌缩。
@@ -91,6 +93,7 @@
    - 仅在明确存在高压安规隔离或极低漏电（如 pA 级 Driven Guard 保护面）等刚性物理需求时，才进行局部平面分区或挖空，并确保跨区仅通过隔离器件或受控单点通路，杜绝数字回流侵入高阻/低噪声模拟区。
 3. **换层必查回流过孔（Return-Path Via）**：
    - 当高速或敏感信号切换布线层导致参考平面切换时，必须在信号过孔紧邻处布置**返回地过孔**（或跨参考平面的低感去耦电容），让返回电流就近完成层间切换。
+4. **检查铺铜切缝**：对照原生边界、重铺结果及 Gerber 实铜，区分渲染接缝、孔槽净空、隔离、热焊盘、阻抗留空和多边形内环引出的意外裂缝。用途不明时保留。确认同网且无功能后优先修正边界，必要时用同网实铜局部闭合。重铺并保存重开，合并检查制造层中的铺铜和独立填充，核对两端接铜、断面连续、孔边净空、孤岛、优先级、飞线和 DRC。后续改线须重新检查静态补铜。
 
 ---
 
@@ -149,8 +152,8 @@
    - **信号线宽一致性检查**：逐网检查 `signalWidthVariationsCount == 0`、`midTraceWidthJumpsCount == 0`，发现粗细变化必须调整走线/统一宽度；
    - **小封装下方禁布线检查**：检查同面走线不穿过 ≤0402 电阻/电容本体（`trackUnderSmallPassiveCount == 0`），0603/0805 有空间时也不得从本体下方穿过（`trackUnderMediumPassiveCount` 为审查项，有空间必须为 0）；需要跨过时改绕行/换层/调整器件位置；
    - **走线连续性检查**：检查 `brokenTrackJointsCount == 0`，不得存在错位搭接、轻微 kink、台阶、接头缩颈或悬空近距 gap；
-   - **局部回绕检查**：检查 `localMeanderPairsCount == 0`、零锯齿/零重复叠线，禁止局部来回乱绕；
-   - **差分对检查**：核对差分对管理中逐对定义与生效规则、差分对布线（Alt+D）同步并行及等长补偿记录；`--spec` 提供 `differentialPairs` 时要求 `differentialPairChecks` 全部 PASS；
+   - **局部回绕检查**：自动通过要求 `localMeanderPairsCount == 0`、零锯齿和零重复叠线。必要补偿触发回绕检查时保留失败结果，另列人工复核依据；
+   - **差分与等长检查**：核对逐对生效规则、同步布线及各匹配组的端点、基准和实测偏差；`--spec` 提供 `differentialPairs` 时要求 `differentialPairChecks` 全部 PASS；
    - **缝合/回流/散热孔检查**：确认 `gndStitchingViasCount` 充足且按关键信号/连接器/热源区域加密，`unusedViasCount == 0`；
    - **API 写入顺序**：在 JLCEDA Pro 中先创建全部过孔、再创建全部导线（见 [API 实测记录](easyeda_pro_pcb_api_pitfalls.md)）。
 6. **写板后独立画布体检（Live Canvas Verification）**：
@@ -161,7 +164,8 @@
 - 无 `--spec` 时检查快照和可读规则，不推测电源或参考层。飞线证据需 `meta.ratlineTotal=0` 与 `meta.ratlines` 的 `calculation=active`、`hasMore=false`、`sampleCount=0` 同时成立。旧快照缺字段时重新导出。
 - 从实际铜层 ID 和已确认网络表构建 `--spec`。`powerLayerIds` 指定供电层；`referenceLayerPairs` 为含 `signal` 和 `reference` 层 ID 的对象数组。`gndNets`、`pwrNets`、`highCurrentPwrNets`、`hvNets`、`zeroViaNets` 为网络名数组。`domainClearances` 每项包含 `name`、`netsA`、`netsB`、`minClearanceMm`。按需配置 `differentialPairs`、`stitchingZones`，保留原始配置。
 - `primaryRoutingLayer` 指定主布线层；缺省时 `longSecondaryBridgesCount=null`。`powerRoutingSummary` 只统计走线长度；比例为 `null` 表示不可用。
-- `differentialPairs` 每项用 `positive` 和 `negative` 指定两个不同、均有走线且层集合相同的网络。按规则配置 `maxSkewMm`、整数 `maxViaCountDiff`、`minParallelPct`（0–100）和正数 `maxPairGapMm`。`details.differentialPairChecks[].pairedParallelPct` 取同层平行投影区间并集，以正线总长为分母。未设的偏斜、过孔差或覆盖率限值不参与判定。
+- `differentialPairs` 每项用 `positive` 和 `negative` 指定两个不同、均有走线且层集合相同的网络。按规则配置整网线段总长差 `maxSkewMm`、过孔数差 `maxViaCountDiff` 和单侧过孔数上限 `maxViasPerNet`（后两项为非负整数）。跨器件分段的过孔预算须另按完整通路累计。
+- `maxPairGapMm` 是同层近似平行投影的中心距筛选上限，用允许的最大铜边距加两侧半线宽求得；未指定时的 1.5 mm 仅供粗筛。`details.differentialPairChecks[]` 分别取两侧投影区间并集，除以各自总长；`pairedParallelPct` 改取两侧较低值，按 `minParallelPct`（0–100）判定。`positiveUnpairedSegments` / `negativeUnpairedSegments` 列出未覆盖区间的层、起止坐标及长度，`maxUnpairedMm` 限制每侧未覆盖总长（含扇出及转弯）。未配置的阈值不参与判定。逐段复核投影误判、铜边距与回流，缺少实际约束时不得用脚本通过代替专项验收。
 - `--spec` 使用独立 JSON 对象，层 ID 为整数，网络和位号清单为字符串数组。未知字段、清单类型错误或约束无效时，报告记录缺口并以非零状态退出。`domainClearances[].excludePackageComponents` 可按位号列出需另查的封装。
 - 快照必须包含 `rules.evidenceGaps` 字符串数组，空数组表示导出时未发现规则解析异常。缺失、格式错误或报告 `ruleCompliance.evidenceGaps` 非空均阻断。单网覆盖、嵌套规则或网络类冲突无法解析时，先查实际生效规则并补齐证据。零退出仅表示脚本阻断项通过；另查未配置的约束、层别、过孔用途和工艺候选。
 - `rules.netRules` 展开单网和 `netClass.sub`，保留来源。子项未设置时采用类值，显式 `default` 取唯一默认规则；类与成员显式值不同、重复归属或命名引用缺失须复核。逐网核对统一线宽上下限和过孔内外径上下限。`Safe Spacing` 只采集映射和部分矩阵，分层规则、其他分类和实际净距仍需原生 DRC。

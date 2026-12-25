@@ -2,7 +2,7 @@
 
 本流程是通用的工具边界与验证路径，不绑定具体项目。嘉立创 EDA 的内置仿真、PCB 规则检查和外部 PCB 信号完整性仿真回答不同问题，不能互相冒充。
 
-官方依据入口：[仿真介绍](https://prodocs.lceda.cn/cn/simulation/introduction/)、[仿真分析](https://prodocs.lceda.cn/cn/simulation/simulation-analysis/)、[仪器仪表](https://prodocs.lceda.cn/cn/simulation/place-instrumentation/)、[xSignals](https://prodocs.lceda.cn/cn/pcb/design-xsignals/)、[私有部署阻抗计算](https://prodocs.lceda.cn/cn/private/enterprise/impedance-calc.html)、[导出 ODB++](https://prodocs.lceda.cn/cn/pcb/export-odb-plus-plus/)、[导出 Altium Designer](https://prodocs.lceda.cn/cn/pcb/export-altium-designer/index.html)、[导出 PADS](https://prodocs.lceda.cn/cn/import-export/export-pads/)。功能与限制随版本变化，执行前以本机或当前官方文档复核。
+官方依据入口：[仿真介绍](https://prodocs.lceda.cn/cn/simulation/introduction/)、[仿真分析](https://prodocs.lceda.cn/cn/simulation/simulation-analysis/)、[仪器仪表](https://prodocs.lceda.cn/cn/simulation/place-instrumentation/)、[xNet（旧版 xSignals）](https://prodocs.lceda.cn/cn/pcb/design-xsignals/)、[私有部署阻抗计算](https://prodocs.lceda.cn/cn/private/enterprise/impedance-calc.html)、[导出 ODB++](https://prodocs.lceda.cn/cn/pcb/export-odb-plus-plus/)、[导出 Altium Designer](https://prodocs.lceda.cn/cn/pcb/export-altium-designer/index.html)、[导出 PADS](https://prodocs.lceda.cn/cn/import-export/export-pads/)。功能与限制随版本变化，执行前以本机或当前官方文档复核。
 
 ## 1. 工具能力边界
 
@@ -14,7 +14,7 @@
   - NGSpice：瞬态、交流、直流传递函数、直流扫描、静态工作点等分析。
   - Simulide：实时仿真、示波器/万用表等虚拟仪器。
   - 官方说明限制：不适用于模拟器件与 MCU/DSP/FPGA 等组成的完整通信系统，不支持代码开发工具集成，**不支持 IBIS 模型仿真**（除非自行转换为 SPICE 模型，且转换后的精度需验证）。
-- **PCB 约束/几何工具**：DRC、网络类、差分对、线宽/线距、xSignals 等长、叠层和阻抗计算等属于几何规划或约束检查。公开专业版通常使用嘉立创在线阻抗计算器；私有部署版本可能提供图层管理器内的阻抗计算并写入规则，按实际版本核实。
+- **PCB 约束/几何工具**：DRC、网络类、差分对、线宽/线距、xNet 等长、叠层和阻抗计算等属于几何规划或约束检查。涉及长度或延迟匹配时按[差分布线与等长专项](differential_and_length_matching.md)核对路径。公开专业版通常使用嘉立创在线阻抗计算器；私有部署版本可能提供图层管理器内的阻抗计算并写入规则，按实际版本核实。
 - **后布局信号完整性**：从真实 PCB 走线、过孔、焊盘、连接器、叠层/介质和端接提取电气特性，再做 TDR/阻抗连续、插损/回损、串扰、眼图、抖动等分析。按当前公开文档，嘉立创 EDA 专业版没有提供可直接完成这些 PCB 后布局 SI 结果的公开流程。若后续版本增加，需以当时官方说明为准并复核模型/叠层。
 
 DRC 通过、阻抗计算正确或内置 SPICE 波形正常，都不能证明实际 PCB 的反射、串扰、眼图或 EMC 合格。

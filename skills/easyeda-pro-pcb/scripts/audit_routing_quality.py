@@ -28,8 +28,8 @@ Reads a live canvas snapshot exported by `export_pcb_routing_snapshot.js` and ch
      ground track length by layer, and long outer-layer ground trace review candidates
   9. Optional differential-pair checks (`differentialPairChecks`) when `--spec` provides
      `differentialPairs` entries with `positive`/`negative` nets and optional `maxSkewMm`,
-     `maxViaCountDiff`, `minParallelPct` thresholds: reports per-net length, skew, via counts,
-     layer sets and parallel-coupling percentage.
+     `maxViaCountDiff`, `maxViasPerNet`, `minParallelPct`, `maxUnpairedMm` thresholds:
+     reports per-net length, skew, via counts, layer sets and parallel coverage on both sides.
 
 Usage:
   python3 audit_routing_quality.py snapshot.json [--spec domain_spec.json] [--out report.json]
@@ -245,6 +245,45 @@ def reference_intervals(tr, planes, margin=0):
     return sorted(refs), missing, nearest
 
 
+def parallel_coverage(tracks, peers, max_gap):
+    """Measure projected coverage on one side, retaining uncovered intervals for review."""
+    uncovered = []
+    total = missing = 0.0
+    for a in tracks:
+        dx, dy = a['x2'] - a['x1'], a['y2'] - a['y1']
+        length = math.hypot(dx, dy)
+        if not length:
+            continue
+        total += length
+        ux, uy = dx / length, dy / length
+        intervals = []
+        for b in peers:
+            if b['layer'] != a['layer']:
+                continue
+            bx, by = b['x2'] - b['x1'], b['y2'] - b['y1']
+            bl = math.hypot(bx, by)
+            if not bl or abs(ux * bx + uy * by) < 0.94 * bl:
+                continue
+            x, y = b['x1'] - a['x1'], b['y1'] - a['y1']
+            if max(abs(x * uy - y * ux), abs((x + bx) * uy - (y + by) * ux)) > max_gap + 1e-9:
+                continue
+            lo, hi = sorted((x * ux + y * uy, (x + bx) * ux + (y + by) * uy))
+            if hi > 0 and lo < length:
+                intervals.append((max(0.0, lo), min(length, hi)))
+
+        def point(s):
+            return [round(a['x1'] + s * ux, 6), round(a['y1'] + s * uy, 6)]
+
+        cursor = 0.0
+        for start, end in sorted(intervals) + [(length, length)]:
+            if start > cursor + 1e-9:
+                missing += start - cursor
+                uncovered.append(dict(layer=a['layer'], start=point(cursor), end=point(start),
+                                      lengthMm=round(start - cursor, 6)))
+            cursor = max(cursor, end)
+    return (100 * (total - missing) / total if total else 0.0), missing, uncovered
+
+
 def checked_spec(raw, gaps):
     """Keep auditing usable constraints, but fail the audit on malformed ones."""
     if not isinstance(raw, dict):
@@ -255,7 +294,7 @@ def checked_spec(raw, gaps):
         'referenceLayerPairs': {'signal', 'reference', 'mmPerUnit', 'yAxis', 'allowedNets', 'edgeMarginMm'},
         'domainClearances': {'name', 'netsA', 'netsB', 'minClearanceMm', 'excludePackageComponents'},
         'differentialPairs': {'name', 'positive', 'negative', 'maxSkewMm', 'maxViaCountDiff',
-                              'minParallelPct', 'maxPairGapMm'},
+                              'minParallelPct', 'maxPairGapMm', 'maxUnpairedMm', 'maxViasPerNet'},
         'stitchingZones': {'name', 'net', 'minViaCount', 'center', 'radiusMm', 'minX', 'minY', 'maxX', 'maxY'},
     }
     spec = {}
@@ -1426,11 +1465,13 @@ def main():
         players = sorted({t["layer"] for t in ptracks})
         nlayers = sorted({t["layer"] for t in ntracks})
         max_pair_gap = pair.get('maxPairGapMm', 1.5)
-        thresholds = {k: pair[k] for k in ('maxSkewMm', 'maxViaCountDiff', 'minParallelPct') if k in pair}
+        thresholds = {k: pair[k] for k in ('maxSkewMm', 'maxViaCountDiff', 'minParallelPct',
+                                            'maxUnpairedMm', 'maxViasPerNet') if k in pair}
         valid_limits = (finite_number(max_pair_gap) and max_pair_gap > 0
                         and all(finite_number(v) and v >= 0 for v in thresholds.values())
                         and thresholds.get('minParallelPct', 0) <= 100
-                        and type(thresholds.get('maxViaCountDiff', 0)) is int)
+                        and type(thresholds.get('maxViaCountDiff', 0)) is int
+                        and type(thresholds.get('maxViasPerNet', 0)) is int)
         if not valid_limits:
             gaps.add(f'Invalid differential pair limits: {pname}')
             max_pair_gap = 0
@@ -1438,48 +1479,31 @@ def main():
         if not routed:
             gaps.add(f'Expected two distinct routed nets: {pname}')
         same_layers = players == nlayers
-        p_paired = 0.0
-        for a in ptracks:
-            al = math.hypot(a["x2"] - a["x1"], a["y2"] - a["y1"])
-            if al < 0.05:
-                continue
-            ux, uy = (a["x2"] - a["x1"]) / al, (a["y2"] - a["y1"]) / al
-            intervals = []
-            for b in ntracks:
-                if b["layer"] != a["layer"]:
-                    continue
-                bl = math.hypot(b["x2"] - b["x1"], b["y2"] - b["y1"])
-                if bl < 0.05:
-                    continue
-                vx, vy = (b["x2"] - b["x1"]) / bl, (b["y2"] - b["y1"]) / bl
-                if abs(ux * vx + uy * vy) < 0.94:
-                    continue
-                lat = max(
-                    abs((b["x1"] - a["x1"]) * (-uy) + (b["y1"] - a["y1"]) * ux),
-                    abs((b["x2"] - a["x1"]) * (-uy) + (b["y2"] - a["y1"]) * ux),
-                )
-                if lat > max_pair_gap:
-                    continue
-                bp1 = (b["x1"] - a["x1"]) * ux + (b["y1"] - a["y1"]) * uy
-                bp2 = (b["x2"] - a["x1"]) * ux + (b["y2"] - a["y1"]) * uy
-                start, end = max(0.0, min(bp1, bp2)), min(al, max(bp1, bp2))
-                if end > start:
-                    intervals.append((start, end))
-            # Count the union so splitting a straight negative track cannot change coverage.
-            covered_to = 0.0
-            for start, end in sorted(intervals):
-                p_paired += max(0.0, end - max(start, covered_to))
-                covered_to = max(end, covered_to)
-        paired_pct = 100.0 * p_paired / plen if plen > 0 else 0.0
+        p_pct, p_missing, p_segments = parallel_coverage(ptracks, ntracks, max_pair_gap)
+        n_pct, n_missing, n_segments = parallel_coverage(ntracks, ptracks, max_pair_gap)
+        paired_pct = min(p_pct, n_pct)
+        review = []
+        if any(sum(p['net'] == net for p in pads) > 2 for net in (pnet, nnet)):
+            review.append('Multiple pads: verify individual endpoint paths; net totals include branches')
+        if 'maxPairGapMm' not in pair or not (thresholds.keys() & {'minParallelPct', 'maxUnpairedMm'}):
+            review.append('Parallel coverage needs an explicit center gap and coverage or unpaired limit')
+        if 'maxSkewMm' not in pair:
+            review.append('No net length skew limit; check the applicable path or delay budget')
         passed = (routed and valid_limits and same_layers
                   and skew <= thresholds.get('maxSkewMm', math.inf) + 1e-6
                   and abs(pvias - nvias) <= thresholds.get('maxViaCountDiff', math.inf)
+                  and max(pvias, nvias) <= thresholds.get('maxViasPerNet', math.inf)
+                  and max(p_missing, n_missing) <= thresholds.get('maxUnpairedMm', math.inf) + 1e-6
                   and paired_pct + 1e-9 >= thresholds.get('minParallelPct', 0))
         differential_pair_checks.append({
             "name": pname, "positive": pnet, "negative": nnet,
             "positiveLenMm": round(plen, 2), "negativeLenMm": round(nlen, 2),
             "skewMm": round(skew, 3), "positiveVias": pvias, "negativeVias": nvias,
             "positiveLayers": players, "negativeLayers": nlayers, "sameLayers": same_layers,
+            "positiveParallelPct": round(p_pct, 4), "negativeParallelPct": round(n_pct, 4),
+            "positiveUnpairedMm": round(p_missing, 6), "negativeUnpairedMm": round(n_missing, 6),
+            "positiveUnpairedSegments": p_segments, "negativeUnpairedSegments": n_segments,
+            "reviewReasons": review,
             "pairedParallelPct": round(paired_pct, 4), "maxPairGapMm": max_pair_gap, "thresholds": thresholds, "passed": passed,
         })
 
@@ -2068,8 +2092,10 @@ def main():
     if differential_pair_checks:
         print(f"  Differential pair checks ({len(differential_pair_checks)} pairs, violations={c['differentialPairViolationsCount']}):")
         for x in differential_pair_checks:
-            tag = "PASS" if x["passed"] else "FAIL"
+            tag = "FAIL" if not x["passed"] else "REVIEW" if x['reviewReasons'] else "PASS"
             print(f"      [{tag}] {x['name']}: len+={x['positiveLenMm']}mm len-={x['negativeLenMm']}mm skew={x['skewMm']}mm via+/-={x['positiveVias']}/{x['negativeVias']} paired={x['pairedParallelPct']}% layers={x['positiveLayers']}/{x['negativeLayers']} sameLayers={x['sameLayers']}")
+            for reason in x['reviewReasons']:
+                print(f"        {reason}")
     print(f"  Local meander / opposed return pairs:  {c['localMeanderPairsCount']}")
     for x in local_meander_pairs[:10]:
         print(f"      MEAN:  {x['net']:14s} L{x['layer']} ov={x['overlapMm']}mm lat={x['lateralMm']}mm {x['seg1']} vs {x['seg2']}")

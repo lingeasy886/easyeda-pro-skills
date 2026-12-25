@@ -102,7 +102,8 @@ easyeda-pro-skills/
     │   │   ├── design_rules_workflow.md         # Full-net rule design, fab baseline, impedance calculation, confirmation and delta changes
     │   │   ├── impedance_calculation.md         # Signal classification, target-impedance sources, candidates and post-route checks
     │   │   ├── impedance_sources.md             # Standard/version register and applicability for interface impedance targets
-    │   │   ├── high_speed_layout_practices.md   # Guard traces, return vias, differential symmetry, stubs and RF layout options
+    │   │   ├── differential_and_length_matching.md # Differential routing, parallel buses, intra-pair and inter-pair length and delay matching
+    │   │   ├── high_speed_layout_practices.md   # Guard traces, return vias, C-PHY, stubs and RF layout options
     │   │   ├── functional_layout.md             # Functional clustering, routing channels, critical-path placement and layer direction
     │   │   ├── component_underbody_keepout.md   # Body clearances
     │   │   ├── routing_rules_and_craftsmanship.md # Routing checks and optional spec

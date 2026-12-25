@@ -331,14 +331,34 @@ class DesignChecks(unittest.TestCase):
         snap['meta']['trackSegmentCount'] = 3
         pair = dict(positive='SIG_A', negative='SIG_B', minParallelPct=100, maxSkewMm=0, maxPairGapMm=0.5)
         spec = dict(differentialPairs=[pair])
-        self.assertEqual(self.audit(snap, spec)['details']['differentialPairChecks'][0]['pairedParallelPct'], 100)
+        check = self.audit(snap, spec)['details']['differentialPairChecks'][0]
+        self.assertEqual(check['pairedParallelPct'], 100)
+        self.assertFalse(check['reviewReasons'])
+        incomplete = dict(differentialPairs=[dict(positive='SIG_A', negative='SIG_B', maxSkewMm=0)])
+        self.assertTrue(self.audit(snap, incomplete)['details']['differentialPairChecks'][0]['reviewReasons'])
         for change in [dict(minParallelPct=101), dict(maxSkewMm=-1), dict(maxViaCountDiff=0.5),
-                       dict(maxPairGapMm=0), dict(maxPairGapMm='1')]:
+                       dict(maxPairGapMm=0), dict(maxPairGapMm='1'), dict(maxUnpairedMm=-1),
+                       dict(maxViasPerNet=1.5)]:
             bad = dict(differentialPairs=[dict(pair, **change)])
             self.assertTrue(self.audit(snap, bad, 1)['ruleCompliance']['evidenceGaps'])
         snap['tracks'][1]['layer'] = 2
         pair['minParallelPct'] = 0
         self.assertFalse(self.audit(snap, spec, 1)['details']['differentialPairChecks'][0]['sameLayers'])
+
+    def test_pair_checks_both_sides_and_locates_unmatched_tail(self):
+        snap = routing()
+        snap['tracks'].append(dict(snap['tracks'][0], id='other', net='SIG_B', x2=6, y1=0.4, y2=0.4))
+        snap['meta']['trackSegmentCount'] = 2
+        for positive, negative, side in [('SIG_A', 'SIG_B', 'negative'), ('SIG_B', 'SIG_A', 'positive')]:
+            pair = dict(positive=positive, negative=negative, maxPairGapMm=0.4)
+            for limit in [dict(maxUnpairedMm=0.9), dict(minParallelPct=90)]:
+                spec = dict(differentialPairs=[dict(pair, **limit)])
+                check = self.audit(snap, spec, 1)['details']['differentialPairChecks'][0]
+                self.assertFalse(check['passed'])
+                self.assertAlmostEqual(check['pairedParallelPct'], 83.3333)
+                self.assertEqual(check[side + 'UnpairedMm'], 1)
+                self.assertEqual(check[side + 'UnpairedSegments'], [
+                    dict(layer=1, start=[5, 0.4], end=[6, 0.4], lengthMm=1)])
 
     def test_primary_layer_and_rule_evidence(self):
         snap = routing()
