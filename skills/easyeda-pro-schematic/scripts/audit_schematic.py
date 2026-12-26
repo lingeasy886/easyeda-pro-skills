@@ -145,11 +145,14 @@ def compare_snapshots(before, after):
         raise ValueError('Expected an earlier pre-edit baseline')
     pages_a, parts_a, rows_a, pins_a, a = parity_inputs(before)
     pages_b, parts_b, rows_b, pins_b, b = parity_inputs(after)
+    named_keys = {k for k in a.keys() | b.keys() if not k.startswith('$')}
+    anon_keys = {k for k in a.keys() | b.keys() if k.startswith('$')}
     return {
         'identity_match': all(before[k] == after[k] for k in ('projectUuid', 'schematicUuid')),
         'pages_match': pages_a == pages_b,
         'exact_partition_match': sorted(a.values()) == sorted(b.values()),
-        'named_net_diff': sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k)),
+        'named_net_diff': sorted(k for k in named_keys if a.get(k) != b.get(k)),
+        'anon_net_renumbered': sorted(k for k in anon_keys if a.get(k) != b.get(k)),
         'bom_exact_match': rows_a == rows_b and parts_a == parts_b,
         'pin_nc_match': pins_a == pins_b,
     }
@@ -232,12 +235,19 @@ def main() -> int:
         micro_jogs = ps.get("microJogs", [])
         center_nls = ps.get("centerNetLabels", [])
         tight_par = ps.get("tightParallel", [])
+        vm = ps.get("visualMetrics")
+        vm_str = (
+            f", bends={vm.get('wireBends', 0)}, gndDown={vm.get('gndFlagsDown', 0)}, "
+            f"gndSide={vm.get('gndFlagsSide', 0)}, gndTxt={vm.get('gndTextLabels', 0)}, "
+            f"closeLbl={vm.get('closeCollinearLabels', 0)}"
+            if isinstance(vm, dict) else ""
+        )
         print(
             f"  {ps['name']}: parts={ps['parts']}, wires={ps['wires']}, "
             f"boxes={len(ps.get('boxes', []))}, boxOverlaps={len(overlaps)}, "
             f"compOverlaps={len(comp_overlaps)}, labelHits={len(label_hits)}, "
             f"bodyHits={len(body_hits)}, flagInterf={len(flag_hits)}, "
-            f"microJogs={len(micro_jogs)}, centerNLs={len(center_nls)}, tightParallel={len(tight_par)}"
+            f"microJogs={len(micro_jogs)}, centerNLs={len(center_nls)}, tightParallel={len(tight_par)}{vm_str}"
         )
         if overlaps:
             failures.append(f"{ps['name']}: {len(overlaps)} box overlaps: {overlaps}")
@@ -279,9 +289,27 @@ def main() -> int:
     if args.baseline:
         if os.path.samefile(args.baseline, args.verify_json):
             raise ValueError('Baseline and final snapshots must be separate captures')
-        parity = compare_snapshots(load_snapshot(args.baseline), v)
+        base_snap = load_snapshot(args.baseline)
+        parity = compare_snapshots(base_snap, v)
         print('  Visual revision parity:', json.dumps(parity, ensure_ascii=False))
-        if parity['named_net_diff'] or any(value is not True for k, value in parity.items() if k != 'named_net_diff'):
+        base_vm = {p['uuid']: p.get('visualMetrics') for p in base_snap.get('pageStats', []) if isinstance(p.get('visualMetrics'), dict)}
+        cur_vm = {p['uuid']: p.get('visualMetrics') for p in pages if isinstance(p.get('visualMetrics'), dict)}
+        if base_vm and cur_vm and set(base_vm) == set(cur_vm):
+            keys = ('wireBends', 'gndFlagsDown', 'gndFlagsSide', 'gndTextLabels', 'closeCollinearLabels')
+            tot_b = {k: sum(m.get(k, 0) for m in base_vm.values()) for k in keys}
+            tot_a = {k: sum(m.get(k, 0) for m in cur_vm.values()) for k in keys}
+            print(
+                f"  Visual metrics delta: bends {tot_b['wireBends']}->{tot_a['wireBends']}, "
+                f"gndDown {tot_b['gndFlagsDown']}->{tot_a['gndFlagsDown']}, "
+                f"gndSide {tot_b['gndFlagsSide']}->{tot_a['gndFlagsSide']}, "
+                f"gndTxt {tot_b['gndTextLabels']}->{tot_a['gndTextLabels']}, "
+                f"closeLbl {tot_b['closeCollinearLabels']}->{tot_a['closeCollinearLabels']}"
+            )
+        if parity['named_net_diff'] or any(
+            value is not True
+            for k, value in parity.items()
+            if k not in ('named_net_diff', 'anon_net_renumbered')
+        ):
             failures.append('Visual revision changed identity, pages, connectivity, components or NC state')
     else:
         parity_inputs(v)

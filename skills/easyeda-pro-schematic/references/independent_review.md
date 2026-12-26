@@ -50,11 +50,7 @@ delegate again. Return the report to the design agent.
    active levels, startup/reset/enable states, biasing, decoupling, feedback
    and protection where applicable. Check intentional NCs against the pin
    functions. A two-pin net can still connect the wrong pins.
-4. **Compare actual connectivity.** For edits, compare net names and sorted
-   `(designator, pin)` memberships to the baseline, accounting for approved
-   renames and generated net names. Report unexpected additions, removals,
-   splits and merges. For new designs compare to the required interface and
-   power map. Equal net counts alone prove nothing.
+4. **Compare actual connectivity.** For edits, compare user-named nets (`named_net_diff`) and sorted `(designator, pin)` memberships (`exact_partition_match`) to the baseline, accounting for approved renames and auto-generated `$` net renumbering (`anon_net_renumbered`) when wires are recreated. Report unexpected additions, removals, splits and merges. For new designs compare to the required interface and power map. Equal net counts alone prove nothing.
 5. **Check components.** Reconcile designators, values, polarities and fitted
    parts with the BOM. For critical parts check pin maps, package/footprint
    mapping, limits and operating margins against the specified manufacturer

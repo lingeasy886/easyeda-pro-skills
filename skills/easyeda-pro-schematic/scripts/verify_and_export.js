@@ -184,13 +184,21 @@ for (const p of pages) {
   const labelBodyHits = [];
   const microJogs = [];
   const segs = [];
+  const wireLabels = [];
+  let wireBends = 0;
+  let gndTextLabels = 0;
   for (const w of wires) {
+    const wid = w.getState_PrimitiveId();
     // Check named NetLabels on this wire for forbidden center alignment AND component-body text overlap
     try {
-      const kids = await eda.sch_PrimitiveAttribute.getAll(w.getState_PrimitiveId());
+      const kids = await eda.sch_PrimitiveAttribute.getAll(wid);
       for (const k of kids) {
         if (k.getState_Key() === 'Name' && k.getState_Value()) {
           const val = k.getState_Value();
+          const isVisible = k.getState_ValueVisible?.() !== false;
+          if (isVisible && /GND/i.test(val)) {
+            gndTextLabels++;
+          }
           const lx = k.getState_X(), ly = k.getState_Y();
           const am = k.getState_AlignMode();
           if (am === 4 || am === 5 || am === 6) {
@@ -199,6 +207,7 @@ for (const p of pages) {
           // Estimate NetLabel rendered text bounding box (horizontal text sits ~10u above anchor y)
           const rot = Math.round(k.getState_Rotation() || 0) % 180;
           if (rot === 0) {
+            if (isVisible) wireLabels.push({ wid, net: val, x: lx, y: ly });
             const estW = Math.max(12, val.length * 5.8);
             const estH = 10;
             let tMinX = lx, tMaxX = lx + estW;
@@ -288,6 +297,19 @@ for (const p of pages) {
         microJogs.push({ a: [a.x1, a.y1, a.x2, a.y2], b: [b.x1, b.y1, b.x2, b.y2] });
       }
     }
+    const bendDirs = new Map();
+    const bendDeg = new Map();
+    for (const s of wireSegs) {
+      for (const [px, py] of [[Math.round(s.x1), Math.round(s.y1)], [Math.round(s.x2), Math.round(s.y2)]]) {
+        const key = `${px},${py}`;
+        if (!bendDirs.has(key)) bendDirs.set(key, new Set());
+        bendDirs.get(key).add(s.isV);
+        bendDeg.set(key, (bendDeg.get(key) || 0) + 1);
+      }
+    }
+    for (const [key, dirs] of bendDirs.entries()) {
+      if (dirs.size === 2 && bendDeg.get(key) === 2) wireBends++;
+    }
   }
 
   const tightParallel = [];
@@ -322,6 +344,30 @@ for (const p of pages) {
       }))
     : [];
 
+  let closeCollinearLabels = 0;
+  for (let i = 0; i < wireLabels.length; i++) {
+    for (let j = i + 1; j < wireLabels.length; j++) {
+      const a = wireLabels[i], b = wireLabels[j];
+      if (a.wid === b.wid) continue;
+      const dx = Math.abs(a.x - b.x);
+      const dy = Math.abs(a.y - b.y);
+      if (dy <= 1.0 && dx > 0.5 && dx <= 15.0) {
+        closeCollinearLabels++;
+      }
+    }
+  }
+
+  let gndFlagsDown = 0;
+  let gndFlagsSide = 0;
+  for (const f of flags) {
+    const net = f.getState_Net?.() || '';
+    if (/GND/i.test(net)) {
+      const rot = ((Math.round(f.getState_Rotation?.() || 0) % 360) + 360) % 360;
+      if (rot === 0) gndFlagsDown++;
+      else gndFlagsSide++;
+    }
+  }
+
   await ensurePage(p.uuid);
   pageStats.push({
     uuid: p.uuid,
@@ -338,6 +384,7 @@ for (const p of pages) {
     centerNetLabels,
     tightParallel,
     boxes,
+    visualMetrics: { wireBends, gndFlagsDown, gndFlagsSide, gndTextLabels, closeCollinearLabels },
   });
 }
 
