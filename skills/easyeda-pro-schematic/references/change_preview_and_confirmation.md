@@ -2,7 +2,7 @@
 
 ## Purpose
 
-For any feedback-driven change to an existing schematic, turn the requested
+For any proposed change to an existing schematic, turn the requested
 change into a clear visual representation before editing the live JLCEDA Pro document.
 Check technical readiness and obtain approval for the target and execution.
 Section 3B defines the only timed exception for low-risk decisions.
@@ -16,6 +16,9 @@ change to an existing drawing, this gate applies before the first edit.
 - Record the target board, schematic and page(s), the user's feedback, the
   edit mode (**改图** or **overall design adjustment**), and what must remain
   unchanged. For 改图, use minimum-change scope and mark unaffected areas.
+- Apply the [all-sheet review](../SKILL.md) before proposing edits. Include the
+  grouped findings and exceptions in one preview. Use the same item numbers
+  in the findings, visual and approved scope so the user can select a subset.
 - Capture read-only evidence: current official full-page PNG, relevant zoomed
   crop, per-schematic Protel2 netlist and BOM if parts are involved. Do not
   save, move, delete or create electrical objects while preparing the preview.
@@ -109,6 +112,7 @@ confirmation before asking:
 
 ### A. Mandatory human confirmation (NEVER auto-proceed on timeout)
 Wait for an explicit human reply before proceeding whenever the decision involves:
+- **Initial or expanded edit scope**, including purely visual changes. A general request to polish the drawing does not approve every similar finding;
 - **Electrical, functional, topology, BOM, part-value, pinout or safety-boundary changes** (including part re-selection or cost-driven part changes; part selection/cost optimization is only triggered by schematic changes, new functions, or an explicit user request — never alter parts/values/footprints on a user-confirmed schematic or pure layout/visual work unless explicitly asked). **Changing, substituting, consolidating away, removing or altering any user-specified or user-approved part (part number, value, footprint, supplier/LCSC code, etc.) is always a mandatory-confirmation item: notify the user with reason, proposed alternative and cost/impact comparison, and wait for explicit approval before editing — never change such parts silently during schematic edits, new-feature work or cost optimization;**
 - **Destructive / whole-sheet rebuilds** (`wipeAll` / full sheet regeneration) on an existing drawing;
 - **Materially ambiguous user intent** where guessing could produce the wrong circuit;
@@ -118,7 +122,7 @@ For mandatory items, silence or a prior general remark is never a substitute for
 confirmation.
 
 ### B. Non-mandatory confirmation (wait 1 minute → auto-proceed with recommendation)
-Applies when the user has already asked to update/polish the schematic and the
+Applies only within the scope explicitly selected after the all-sheet review when the
 pending choice is **low-risk, reversible, and preserves electrical connectivity,
 BOM and safety**, with one clear recommended default — for example:
 - Confirming a connectivity-preserving local visual/layout polish preview or

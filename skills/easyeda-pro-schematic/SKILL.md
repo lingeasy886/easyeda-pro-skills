@@ -23,9 +23,13 @@ For a read-only audit or export, identify the project and sheets, run the reques
 
 **Simulation verification is strictly opt-in (default: DO NOT RUN without explicit human confirmation):** digital-logic and analog-signal simulation capabilities are introduced gradually according to the circuit board, available models and the user's priorities. Before running any simulation, installing simulators, or attaching simulation models to the live project, notify the user of the proposed scope, analyses, models, pass criteria and limits, and explicitly ask whether to perform the verification. The user may already have done the checks themselves. **If the user does not explicitly confirm simulation (including if a prompt goes unanswered), default to NOT running simulation** (`SKIPPED_UNCONFIRMED`) — the 1-minute auto-proceed rule for non-mandatory confirmations **never** applies to simulation. Never infer simulation approval from approval to edit or visually confirm the schematic; record the decision (`CONFIRMED`, `USER_HANDLED`, `DECLINED`, `DEFERRED`, or `SKIPPED_UNCONFIRMED`) and follow [references/simulation_verification.md](./references/simulation_verification.md).
 
+**每次提出改动，先全图排查同类问题，再一次性确认范围（强制）。** 无论使用者点名单处还是审查中主动建议修改，先按问题成因和适用条件，只读检查目标原理图全部图页、层次实例、重复通道及同类电路。遵守使用者限定的读取范围，注明未覆盖部分及原因。按类型汇总数量和编号明细（图页、位号、引脚、网络或区域），区分原指明项、其他同类项、存疑项和有意保留的例外，说明建议及连带影响。即使没有其他同类项，也要报告检查范围和结果。
+
+将清单与变更预览一并提交，请使用者选择仅改原指明项、按编号或分组修改、处理全部建议项或暂不修改。明确确认前不改图，超时不视为同意。只执行选定范围；发现遗漏或需要扩大范围时，补查并汇总新增差异，确认后再扩展。已确认且未变化的范围无需重复询问。只读任务报告后结束。
+
 **Confirmation tiers (avoid unnecessary blocking while protecting high-impact decisions):**
 - **Mandatory human confirmation (never auto-proceed)**: destructive/whole-sheet rebuilds (`wipeAll`), electrical/topology/BOM/part-value/safety-boundary changes, ambiguous product requirements, and **all simulation verification runs** (simulation defaults to skip without explicit human confirmation).
-- **Low-risk choices within an explicit edit request**: for reversible local visual or procedural decisions that preserve connectivity, BOM and safety, follow the [timed confirmation protocol](./references/change_preview_and_confirmation.md). Only a reliable, interruptible host timer permits execution after 60 seconds of silence. Otherwise wait for explicit approval. Always honor a request to wait.
+- **Low-risk choices within an explicitly confirmed scope**: for reversible local visual or procedural decisions that preserve connectivity, BOM and safety, follow the [timed confirmation protocol](./references/change_preview_and_confirmation.md). Only a reliable, interruptible host timer permits execution after 60 seconds of silence. Otherwise wait for explicit approval. Always honor a request to wait.
 
 ## Hard Non-Negotiable Principles
 
@@ -100,10 +104,10 @@ This stage is required before any feedback-driven change to an existing schemati
 
 1. **Draft the target as an inspectable visual (HTML webpage by default).** Default to a self-contained interactive HTML webpage (with inline SVG/vector diagrams) unless the user explicitly asks for an image/PNG or the host cannot present HTML. Base it on the current official PNG or an accurate vector rendering of the actual circuit. Show sufficient context, numbered intended changes, moves/additions/removals, affected pages/regions, what stays unchanged, and any unresolved choices. For 改图, show the minimum-change target; for an overall design adjustment, show the necessary re-layout scope. Do not modify, save or regenerate the live schematic while drawing the preview.
 2. **Classify confirmation strictness before prompting:**
-   - **Mandatory confirmation (must wait for explicit reply)**: electrical/topology/BOM/value/safety changes, whole-sheet rebuilds, or ambiguous design intent. Never auto-proceed on timeout.
+   - **Mandatory confirmation (must wait for explicit reply)**: initial or expanded edit scope after the all-sheet review, electrical/topology/BOM/value/safety changes, whole-sheet rebuilds, or ambiguous design intent. Never auto-proceed on timeout.
    - **Low-risk local choices**: present the recommendation and unchanged scope. Only announce automatic execution when the [timed confirmation protocol](./references/change_preview_and_confirmation.md) is available and applicable. Otherwise wait for explicit approval.
 3. **Avoid redundant prompts.** When readiness checks are complete, combine target and execution into one decision. Before writing, recheck the target and baseline; stop on any conflict or user request to defer.
-4. Only after explicit approval (or logged `AUTO_PROCEED_AFTER_60S` for non-mandatory items) proceed to Stages 3–8. If implementation reveals a materially different electrical target or new high-impact scope, return to this gate for mandatory approval of the delta.
+4. Proceed to Stages 3–8 only within the explicitly approved scope. `AUTO_PROCEED_AFTER_60S` covers eligible implementation choices within that scope only. Return to this gate for any expansion or material change to the electrical target.
 
 ### Stage 3 — Macro Sheet Sizing (`A4` / `A3` / `A2`), Page Splitting, Multi-Page Front Matter & Grid-Aligned Module Boxes
 1. **Choose sheet size per page based on circuit content (`A4` vs `A3` vs `A2`) — sheets in the same schematic do NOT need to share one uniform size**:
