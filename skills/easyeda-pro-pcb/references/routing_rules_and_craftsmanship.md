@@ -132,7 +132,7 @@
    - **先解交叉消过孔，再谈短距翻层**：遇到两条相邻信号局部交叉时，先检查能否通过调整走线绕行侧向（例如利用 SOT-23/SOIC 封装底部两排引脚间的充裕空隙穿腹直通）在**同一层彻底解开交叉、直接省去过孔**；确实无法同层避开交叉线而必须打双孔翻层时，**应尽量保持在主层走线，直到紧邻交叉障碍前才打孔翻层，跨过障碍后立刻打第二个孔迅速返回主层**，避免提前很远翻层或翻层后长距离停留在背面不返回。
    - **严禁单条信号线连续打多个相邻过孔串跳出线**：非大电流电源/地并联阵列或明确回流需求时，禁止在同一信号局部极短距离内连续打 2 个及以上冗余过孔。
    - 整体减少关键信号过孔，避免无故上下反复穿孔；过孔扇出引线尽量短直（去耦地引线典型 `≤ 0.8–1.2 mm`）。
-   - 普通工艺禁止将过孔压在 SMD 焊盘内（除非明确选用并验证树脂塞孔+电镀盖帽 VIPPO 工艺）。
+   - **盘中孔（Via-in-Pad / VIPPO）按层数执行**：6 层及以上板可直接使用盘中孔（需符合对应板厂 VIPPO 工艺规则）；2 层或 4 层板默认禁止将过孔压在 SMD 焊盘内，确需使用时必须先与操作者确认并核对树脂塞孔+电镀盖帽（VIPPO）工艺与成本。
 3. **过孔与孔间距**：
    - 同网或异网相邻过孔均须满足板厂孔到孔净距（`hole-to-hole`）与铜边安全间距，并留出足够的铺铜回流通道（防止一排过孔把内层地平面彻底截断）。
 4. **收尾复核过孔和地线**：
@@ -171,7 +171,7 @@
 
 - 无 `--spec` 时检查快照和可读规则，不推测电源或参考层。飞线证据需 `meta.ratlineTotal=0` 与 `meta.ratlines` 的 `calculation=active`、`hasMore=false`、`sampleCount=0` 同时成立。旧快照缺字段时重新导出。
 - 从实际铜层 ID 和已确认网络表构建 `--spec`。`powerLayerIds` 指定供电层；`referenceLayerPairs` 为含 `signal` 和 `reference` 层 ID 的对象数组。`gndNets`、`pwrNets`、`highCurrentPwrNets`、`hvNets`、`zeroViaNets` 为网络名数组。`domainClearances` 每项包含 `name`、`netsA`、`netsB`、`minClearanceMm`。按需配置 `differentialPairs`、`stitchingZones`，保留原始配置。
-- `primaryRoutingLayer` 指定主布线层；缺省时 `longSecondaryBridgesCount=null`。`powerRoutingSummary` 只统计走线长度；比例为 `null` 表示不可用。
+- `primaryRoutingLayer` 指定主布线层；缺省时 `longSecondaryBridgesCount=null`。`powerRoutingSummary` 只统计走线长度；比例为 `null` 表示不可用。`allowViaInPad`（布尔值，可选）显式指定是否允许同网络盘中孔；缺省时 6 层及以上板默认允许同网络盘中孔，2 层/4 层板默认不允许（需与操作者确认后显式设置 `allowViaInPad: true`），异网络盘中孔始终判违规。
 - `differentialPairs` 每项用 `positive` 和 `negative` 指定两个不同、均有走线且层集合相同的网络。按规则配置整网线段总长差 `maxSkewMm`、过孔数差 `maxViaCountDiff` 和单侧过孔数上限 `maxViasPerNet`（后两项为非负整数）。跨器件分段的过孔预算须另按完整通路累计。
 - `maxPairGapMm` 是同层近似平行投影的中心距筛选上限，用允许的最大铜边距加两侧半线宽求得；未指定时的 1.5 mm 仅供粗筛。`details.differentialPairChecks[]` 分别取两侧投影区间并集，除以各自总长；`pairedParallelPct` 改取两侧较低值，按 `minParallelPct`（0–100）判定。`positiveUnpairedSegments` / `negativeUnpairedSegments` 列出未覆盖区间的层、起止坐标及长度，`maxUnpairedMm` 限制每侧未覆盖总长（含扇出及转弯）。未配置的阈值不参与判定。逐段复核投影误判、铜边距与回流，缺少实际约束时不得用脚本通过代替专项验收。
 - `--spec` 使用独立 JSON 对象，层 ID 为整数，网络和位号清单为字符串数组。未知字段、清单类型错误或约束无效时，报告记录缺口并以非零状态退出。`domainClearances[].excludePackageComponents` 可按位号列出需另查的封装。

@@ -403,3 +403,35 @@ class DesignChecks(unittest.TestCase):
                        dict(holeType='ROUND', holeOffsetMil=[1, 1])]:
             pad.update(change)
             self.assertTrue(self.audit(snap, code=1)['ruleCompliance']['evidenceGaps'])
+
+    def test_via_in_smd_pad_layer_policy(self):
+        snap = routing()
+        snap['pads'] = [dict(isTh=False, net='SIG_A', desig='U1', pad='1', x=6, y=6, layer=1,
+                             minX=5.5, minY=5.5, maxX=6.5, maxY=6.5)]
+        snap['vias'] = [dict(id='via', net='SIG_A', x=6, y=6, drillMm=0.2, diaMm=0.4)]
+        snap['meta'].update(padCount=1, viaCount=1)
+        snap['rules'].update(viaSize=dict(drillMinMm=0.2, diaMinMm=0.4), otherSpacing=dict(hole2HoleMm=0.2))
+        # 2-layer board: default disallows via-in-SMD-pad
+        res_2l = self.audit(snap, code=1)['ruleCompliance']
+        self.assertFalse(res_2l['viaInSmdPadAllowedPolicy'])
+        self.assertEqual((res_2l['viaInSmdPad'], res_2l['viaInSmdPadAllowed']), (1, 0))
+        # 2-layer board with explicit operator confirmation (allowViaInPad=True): allows same-net
+        res_2l_ok = self.audit(snap, dict(allowViaInPad=True))['ruleCompliance']
+        self.assertTrue(res_2l_ok['viaInSmdPadAllowedPolicy'])
+        self.assertEqual((res_2l_ok['viaInSmdPad'], res_2l_ok['viaInSmdPadAllowed']), (0, 1))
+        # 6-layer board: default allows same-net via-in-SMD-pad
+        snap6 = copy.deepcopy(snap)
+        snap6['meta']['copperLayers'] = [{'id': i} for i in (1, 15, 16, 17, 18, 2)]
+        res_6l = self.audit(snap6)['ruleCompliance']
+        self.assertTrue(res_6l['viaInSmdPadAllowedPolicy'])
+        self.assertEqual((res_6l['viaInSmdPad'], res_6l['viaInSmdPadAllowed']), (0, 1))
+        # 6-layer board with explicit allowViaInPad=False: disallows same-net
+        res_6l_no = self.audit(snap6, dict(allowViaInPad=False), code=1)['ruleCompliance']
+        self.assertFalse(res_6l_no['viaInSmdPadAllowedPolicy'])
+        self.assertEqual((res_6l_no['viaInSmdPad'], res_6l_no['viaInSmdPadAllowed']), (1, 0))
+        # Cross-net via-in-SMD-pad ALWAYS fails even on 6-layer board
+        snap6['vias'][0]['net'] = 'GND'
+        res_6l_cross = self.audit(snap6, code=1)['ruleCompliance']
+        self.assertEqual((res_6l_cross['viaInSmdPad'], res_6l_cross['viaInSmdPadAllowed']), (1, 0))
+        # Invalid allowViaInPad type produces an evidence gap
+        self.assertTrue(self.audit(snap, dict(allowViaInPad='yes'), code=1)['ruleCompliance']['evidenceGaps'])

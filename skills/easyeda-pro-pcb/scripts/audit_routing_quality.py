@@ -312,6 +312,8 @@ def checked_spec(raw, gaps):
             spec[key] = value
         elif key == 'primaryRoutingLayer' and type(value) is int:
             spec[key] = value
+        elif key == 'allowViaInPad' and isinstance(value, bool):
+            spec[key] = value
         else:
             gaps.add(f'Unknown or invalid --spec field: {key}')
     return spec
@@ -454,8 +456,10 @@ def main():
     # 2. VIA SIZE, VIA-IN-SMD-PAD & HOLE-TO-HOLE AUDIT
     # =========================================================================
     hole2hole_req = rules.get("otherSpacing", {}).get("hole2HoleMm")
+    via_in_pad_allowed = spec['allowViaInPad'] if 'allowViaInPad' in spec else (len(copper_layers) >= 6)
     via_size_violations = []
     via_in_smd_pad = []
+    via_in_smd_pad_allowed = []
     hole2hole_violations = []
     min_h2h = (1e9, None)
 
@@ -475,13 +479,18 @@ def main():
             if size < low - 0.005 or (high is not None and size > high + 0.005):
                 issue = key + (' < min' if size < low else ' > max')
                 via_size_violations.append({'via': v, 'rule': name, 'issue': issue})
-        # Via-in-SMD-pad check
+        # Via-in-SMD-pad check (6+ layer boards allow same-net VIPPO by default; 2/4-layer require explicit allowViaInPad)
         for p in smd_pads:
             if p["minX"] <= v["x"] <= p["maxX"] and p["minY"] <= v["y"] <= p["maxY"]:
-                via_in_smd_pad.append({
+                entry = {
                     "viaNet": v["net"], "pos": [v["x"], v["y"]],
                     "pad": f"{p['desig']}.{p['pad']}({p['net']})",
-                })
+                }
+                same_net = bool(v.get("net")) and v.get("net") == p.get("net")
+                if via_in_pad_allowed and same_net:
+                    via_in_smd_pad_allowed.append(entry)
+                else:
+                    via_in_smd_pad.append(entry)
 
     # All drilled holes (vias + TH pads with holeMm > 0)
     all_holes = [("VIA:" + v["net"], v["x"], v["y"], v["drillMm"] * 0.5, 0, 0) for v in vias]
@@ -1894,7 +1903,9 @@ def main():
             "ratlinesZero": ratlines_proven_zero(meta),
             "trackWidthViolations": len(width_violations),
             "viaSizeViolations": len(via_size_violations),
+            "viaInSmdPadAllowedPolicy": via_in_pad_allowed,
             "viaInSmdPad": len(via_in_smd_pad),
+            "viaInSmdPadAllowed": len(via_in_smd_pad_allowed),
             "hole2HoleViolations": len(hole2hole_violations),
             "holeSpacingScope": "Snapshot vias and supported drilled pads only; reconcile with Excellon",
             "measuredHoleCount": len(all_holes),
@@ -1947,6 +1958,7 @@ def main():
             "widthViolations": width_violations,
             "viaSizeViolations": via_size_violations,
             "viaInSmdPad": via_in_smd_pad,
+            "viaInSmdPadAllowed": via_in_smd_pad_allowed,
             "hole2HoleViolations": hole2hole_violations,
             "acuteAngles": acute_angles,
             "sharp90Bends": sharp_90_bends,
@@ -1994,7 +2006,7 @@ def main():
     print("\n[1] ELECTRICAL & PHYSICAL RULE COMPLIANCE")
     print(f"  Track width violations:    {len(width_violations)}")
     print(f"  Via size violations:       {len(via_size_violations)}")
-    print(f"  Via-in-SMD-pad violations: {len(via_in_smd_pad)}")
+    print(f"  Via-in-SMD-pad violations: {len(via_in_smd_pad)} (same-net allowed={via_in_pad_allowed}, allowed count={len(via_in_smd_pad_allowed)})")
     print(f"  Hole-to-hole violations:   {len(hole2hole_violations)} (min measured: {report['ruleCompliance']['minHole2HoleMm']} mm vs req {hole2hole_req} mm)")
     if zero_via_violations:
         print(f"  Zero-via rule violations:  {zero_via_violations}")
