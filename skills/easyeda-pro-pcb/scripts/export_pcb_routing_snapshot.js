@@ -14,8 +14,39 @@ const r3 = (v) => {
 };
 const r3mm = (v) => (typeof v === 'number' && Number.isFinite(v) ? Number(v.toFixed(3)) : null);
 
+function polyVerticesMm(polyObj) {
+  const raw = polyObj?.getSource?.();
+  if (!Array.isArray(raw) || !raw.length) return null;
+  const src = Array.isArray(raw[0]) ? raw[0] : raw;
+  if (!Array.isArray(src) || !src.length) return null;
+  if (src[0] === 'R' && src.length >= 5) {
+    const xL = Number((src[1] * MIL_TO_MM).toFixed(3));
+    const yT = Number((src[2] * MIL_TO_MM).toFixed(3));
+    const xR = Number(((src[1] + src[3]) * MIL_TO_MM).toFixed(3));
+    const yB = Number(((src[2] - src[4]) * MIL_TO_MM).toFixed(3));
+    return [[xL, yB], [xL, yT], [xR, yT], [xR, yB]];
+  }
+  if (src[0] === 'CIRCLE') return null;
+  const pts = [];
+  let i = 0;
+  while (i < src.length) {
+    if (typeof src[i] === 'number' && typeof src[i + 1] === 'number') {
+      pts.push([Number((src[i] * MIL_TO_MM).toFixed(3)), Number((src[i + 1] * MIL_TO_MM).toFixed(3))]);
+      i += 2;
+    } else {
+      i += 1;
+    }
+  }
+  if (pts.length > 1 && pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1]) {
+    pts.pop();
+  }
+  return pts.length >= 3 ? pts : null;
+}
+
 function polyBBoxMm(polyObj) {
-  const src = polyObj?.getSource?.();
+  const raw = polyObj?.getSource?.();
+  if (!Array.isArray(raw) || !raw.length) return null;
+  const src = Array.isArray(raw[0]) ? raw[0] : raw;
   if (!Array.isArray(src) || !src.length) return null;
   if (src[0] === 'R' && src.length >= 5) {
     const xL = src[1] * MIL_TO_MM;
@@ -314,19 +345,25 @@ const maskOpenings = allFills
   .map((f) => ({ id: f.getState_PrimitiveId(), layer: f.getState_Layer(), bbox: polyBBoxMm(f.getState_ComplexPolygon?.() || f.getState_Polygon?.()) }));
 const copperFills = allFills
   .filter((f) => copperLayerIds.has(f.getState_Layer()))
-  .map((f) => ({
-    id: f.getState_PrimitiveId(),
-    net: f.getState_Net() || '',
-    layer: f.getState_Layer(),
-    fillMode: f.getState_FillMode?.() ?? 0,
-    bbox: polyBBoxMm(f.getState_ComplexPolygon?.() || f.getState_Polygon?.()),
-  }));
+  .map((f) => {
+    const poly = f.getState_ComplexPolygon?.() || f.getState_Polygon?.();
+    return {
+      id: f.getState_PrimitiveId(),
+      net: f.getState_Net() || '',
+      layer: f.getState_Layer(),
+      fillMode: f.getState_FillMode?.() ?? 0,
+      bbox: polyBBoxMm(poly),
+      outlineMm: polyVerticesMm(poly),
+    };
+  });
 
 const poursRaw = await eda.pcb_PrimitivePour.getAll();
 const pours = [];
 for (const p of poursRaw) {
   const pid = p.getState_PrimitiveId();
-  let bbox = polyBBoxMm(p.getState_ComplexPolygon?.() || p.getState_Polygon?.());
+  const poly = p.getState_ComplexPolygon?.() || p.getState_Polygon?.();
+  let bbox = polyBBoxMm(poly);
+  const outlineMm = polyVerticesMm(poly);
   if (!bbox) {
     const bb = await eda.pcb_Primitive.getPrimitivesBBox([pid]);
     if (bb) {
@@ -340,6 +377,7 @@ for (const p of poursRaw) {
     name: p.getState_PourName?.() || '',
     priority: p.getState_PourPriority?.() ?? null,
     bbox,
+    outlineMm,
   });
 }
 const pouredRaw = await eda.pcb_PrimitivePoured.getAll();
